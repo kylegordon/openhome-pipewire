@@ -1,0 +1,13 @@
+[Unit]
+Description=openhome-pipewire: Songcast output sinks for PipeWire
+Documentation=https://github.com/kylegordon/openhome-pipewire
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+ExecStart=/usr/bin/openhome-pipewire
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

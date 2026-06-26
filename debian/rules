@@ -1,0 +1,14 @@
+#!/usr/bin/make -f
+# Build openhome-pipewire as a Debian package. The pinned OpenHome submodules
+# (ohNet + ohNetGenerated) are built first via scripts/build-openhome.sh, then
+# the daemon is built with meson via debhelper.
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --buildsystem=meson
+
+# Build the OpenHome static libs before meson configures (it checks for them).
+override_dh_auto_configure:
+	bash scripts/build-openhome.sh
+	dh_auto_configure

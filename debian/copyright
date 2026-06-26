@@ -1,0 +1,21 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: openhome-pipewire
+Source: https://github.com/kylegordon/openhome-pipewire
+
+Files: *
+Copyright: 2026 Kyle Gordon <kyle.gordon@linn.co.uk>
+License: BSD-2-Clause
+
+Files: third_party/*
+Copyright: OpenHome
+License: BSD-2-Clause
+Comment: Pinned git submodules (ohNet, ohNetGenerated, ohSongcast), built but
+ not redistributed in the binary package beyond statically linked objects.
+
+License: BSD-2-Clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the conditions of the
+ 2-clause BSD license are met.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.

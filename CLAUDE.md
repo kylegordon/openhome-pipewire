@@ -1,0 +1,150 @@
+# openhome-pipewire
+
+Standalone C++ daemon that makes Linn/OpenHome Songcast receivers appear as PipeWire
+output sinks on a Linux desktop. Selecting one in the volume dropdown streams audio to
+the device over Songcast (OHM/OHU unicast) and tells its Receiver service to render it.
+
+## Architecture
+
+Three execution domains:
+
+- **ohNet threads** — SSDP discovery, UPnP eventing, OhmSender packet transmission.
+- **PipeWire thread loop** — one `pw_thread_loop`; all PW objects created/mutated under its
+  lock. The RT `process` callback is driven by the graph clock.
+- **Worker thread** — processes work items from a queue; serialises control-plane calls
+  (SetSender/Play/Stop, SetVolume/SetMute) off the RT thread. Work items: `kActivate`,
+  `kDeactivate`, `kSetVolume`, `kSetMute`, `kSyncAllDeviceVolumeState`.
+
+**Audio path:** PipeWire RT `process` → writes PCM into a per-sink SPSC ring
+(`spa_ringbuffer`) → a per-sink **SenderPump** thread drains the ring, byte-swaps LE→BE,
+and calls `OhmSenderDriver::SendAudio` (packetises + UDP sends).
+
+**Per-device composition:**
+- `SinkNode` — PipeWire `Audio/Sink` stream (appears in desktop dropdown); also owns
+  `SetVolumeProps()` to push device volume/mute state back into PipeWire
+- `SongcastSender` — DvDevice + OhmSender + OhmSenderDriver (Songcast sender)
+- `SenderPump` — ring consumer thread; catches `OpenHome::Exception` on send failures
+  (logs + 10 ms backoff) so network errors don't crash the daemon
+- `CpProxyAvOpenhomeOrgReceiver1` — control proxy (SetSender/Play/Stop)
+- `CpProxyAvOpenhomeOrgProduct1` — source switching proxy
+- `CpProxyAvOpenhomeOrgVolume1` — volume/mute control proxy; volume changes use a
+  perceptual mapping (cube-root `LinearToPerceptual` / cubic `PerceptualToLinear`)
+
+## Building
+
+All building runs inside a Docker container (Debian 13 / trixie). Host needs only
+`docker` + `make`.
+
+```sh
+make image      # build the toolchain image (once)
+make openhome   # build pinned OpenHome submodules (once)
+make build      # compile the daemon
+make test       # run unit tests
+make deb        # build .deb → dist/
+make shell      # interactive shell in container
+make clean      # remove build/ and dist/
+make distclean  # also remove third_party/ build outputs
+```
+
+The binary runs on the **host** (PipeWire client needs the host session + LAN multicast).
+
+## Running
+
+```sh
+./build/src/openhome-pipewire
+```
+
+Environment variables:
+- `OHP_SUBNET=x.x.x.x` — force a specific subnet/adapter address (skips the physical-adapter filter)
+- `OHP_TEST_SINK=1` — create a dummy sink (no real device needed)
+- `OHP_DEBUG=1` — enable verbose ohSongcast internal logging (kMedia)
+
+## Code conventions
+
+- C++17, `-std=c++17`
+- ohNet-style member naming: `iMemberName` (instance), `aMemberName` (argument)
+- Inline utilities in headers (`Helpers.h`, `ByteSwap.h`, `AudioRing.h`)
+- Logging: `LOG_INFO(...)`, `LOG_WARN(...)`, `LOG_ERR(...)` — single atomic write per call
+- No exceptions in new code; catch `OpenHome::Exception` at boundaries with ohNet
+- Header-only where practical (utilities, AudioRing); `.cpp` for anything with dependencies
+
+## Testing
+
+```sh
+make test   # or: meson test -C build --print-errorlogs
+```
+
+Tests use the minimal `tests/TestFramework.h` (no external framework). Each test is a
+standalone executable registered with `meson test()`. To add a test:
+
+1. Create `tests/test_foo.cpp` using the `TEST_MAIN_BEGIN()`/`TEST_MAIN_END()` macros
+2. Register in `tests/meson.build`
+
+## Directory layout
+
+```
+src/
+  main.cpp              entry point, signal handling, init order
+  Controller.{h,cpp}    device map, discovery callbacks, activation state machine
+  SenderPump.{h,cpp}    ring→sender thread (LE→BE swap + SendAudio)
+  Helpers.h             NodeName, Sanitise, DottedQuad
+  ByteSwap.h            endian swap for PCM samples
+  Log.h                 LOG_INFO/WARN/ERR macros
+  ohnet/
+    OhNetRuntime.{h,cpp}      ohNet Library + Cp/Dv stacks
+    SongcastSender.{h,cpp}    DvDevice + OhmSender wrapper
+    OhNetHelpers.h            ToStd(Brx→string) conversion
+  pipewire/
+    PipeWireRuntime.{h,cpp}   pw_thread_loop + context + core
+    SinkNode.{h,cpp}          per-device Audio/Sink stream
+    AudioRing.h               SPSC ring (spa_ringbuffer)
+tests/                  unit tests (TestFramework.h)
+third_party/            git submodules: ohNet, ohNetGenerated, ohSongcast
+docker/Dockerfile       build toolchain image
+scripts/                build-openhome.sh
+data/                   systemd unit file
+debian/                 Debian packaging (dh + meson)
+.github/workflows/      release-please + build-deb CI
+```
+
+## Key gotchas
+
+- ohNet callbacks arrive on ohNet-owned threads, not the PipeWire thread or main thread.
+  Always dispatch work through the worker queue — never call PipeWire or do blocking I/O
+  directly from a callback.
+- The PipeWire RT `process` callback must not block or allocate. Only write to the
+  lock-free ring from there.
+- OpenHome static libs have circular references — link with `--start-group`/`--end-group`.
+- `third_party/` submodules must be built first (`make openhome`); meson checks for the
+  `.a` files and fails with a clear message if missing.
+- OHM wire format is big-endian PCM. PipeWire delivers little-endian. The byte swap
+  happens in SenderPump before SendAudio.
+- OHZ zone discovery uses multicast (239.255.255.250:51972). TTL must be ≥4 for WiFi
+  bridges; TTL=1 gets dropped by many access points.
+- WirePlumber briefly routes audio to new sinks on creation — activation is debounced
+  (2 seconds) and gated on non-silent audio to prevent false triggers.
+- `SinkNode::SetVolumeProps()` writes device volume/mute back to PipeWire and sets an
+  echo-suppression flag so the resulting `ParamChanged` callback is ignored. Without
+  this, every device→PW volume write triggers another PW→device round-trip.
+- `OhNetRuntime` registers a subnet-change callback; when the active adapter changes,
+  `Controller::OnSubnetChanged()` rebinds all live `SongcastSender` instances to the
+  new adapter via `SetInterface()`. Callbacks arrive on an ohNet thread — dispatch
+  through the worker queue.
+
+## Common tasks
+
+**Add support for a new OpenHome service** (e.g., Info, Time):
+1. Add the proxy header include (`CpAvOpenhomeOrg<Service><Version>.h`)
+2. Add a `unique_ptr<CpProxy...>` to `Controller::Device`
+3. Construct it in `Controller::Added()`
+4. Call sync methods from the worker thread (inside `ApplyActive` or similar)
+
+**Adjust the volume mapping**: Edit `LinearToPerceptual()` and `PerceptualToLinear()` in
+`Controller.cpp`. Currently cube-root (perceptual) ↔ cubic (linear). Keep them strict
+inverses of each other.
+
+**Change audio format**: Modify the `spa_audio_info_raw` in `SinkNode::Create()` and
+update `kRate`/`kChannels`/`kBitDepth`/`kSampleBytes` in `Controller.cpp`.
+
+**Release**: Push conventional commits to `main`. release-please opens a PR; merging it
+tags + creates a GitHub Release, which triggers `build-deb.yml` to attach `.deb` assets.

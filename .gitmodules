@@ -1,0 +1,9 @@
+[submodule "third_party/ohNet"]
+	path = third_party/ohNet
+	url = https://github.com/openhome/ohNet.git
+[submodule "third_party/ohNetGenerated"]
+	path = third_party/ohNetGenerated
+	url = https://github.com/openhome/ohNetGenerated.git
+[submodule "third_party/ohSongcast"]
+	path = third_party/ohSongcast
+	url = https://github.com/openhome/ohSongcast.git

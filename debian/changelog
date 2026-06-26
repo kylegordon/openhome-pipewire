@@ -1,0 +1,33 @@
+openhome-pipewire (0.2.0) unstable; urgency=medium
+
+  * Keep sender interface rebinding on the controller worker queue so ohNet
+    subnet-change callbacks do not perform control-plane work directly.
+  * Survive network interface disappearance: register ohNet subnet-change
+    listener; rebind all active Songcast senders to the new adapter
+    automatically when the interface recovers.
+  * Guard SenderPump against NetworkError exceptions on send so a transient
+    network outage no longer crashes the pump thread.
+  * Volume control: intercept PipeWire channelVolumes/mute changes and relay
+    them to the selected Songcast receiver via the OpenHome Volume service
+    (SyncSetVolume / SyncSetMute).  Correct linear->perceptual mapping is now
+    applied so desktop % levels match OpenHome volume steps.
+  * At daemon startup, query each device's current volume/mute and seed the
+    PipeWire slider from that state.  If querying fails, use a safe fallback
+    default of 30 with max 80 (Linn soft-limit friendly).
+  * Subscribe to device Volume/Mute/VolumeLimit property changes so external
+    control apps are reflected live in the desktop slider; effective max now
+    honours network-reported VolumeLimit when available.
+  * Ignore unchanged fields in PipeWire Props updates (volume-only or
+    mute-only) so mute updates no longer overwrite volume and vice versa.
+
+ -- Kyle Gordon <kyle.gordon@linn.co.uk>  Wed, 25 Jun 2026 00:00:00 +0000
+
+openhome-pipewire (0.1.0) unstable; urgency=medium
+
+  * Initial release.
+    - Discovers OpenHome Receiver devices and publishes a PipeWire sink per
+      device (runtime bring-up + discovery + sink publishing).
+    - Built inside a portable Debian 13 container; links ohNet / ohNetGenerated
+      and the ohSongcast OhmSender.
+
+ -- Kyle Gordon <kyle.gordon@linn.co.uk>  Mon, 15 Jun 2026 12:00:00 +0000

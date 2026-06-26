@@ -1,0 +1,273 @@
+#include "pipewire/SinkNode.h"
+
+#include "Log.h"
+#include "pipewire/PipeWireRuntime.h"
+
+#include <pipewire/pipewire.h>
+#include <spa/param/audio/format-utils.h>
+#include <spa/param/props.h>
+#include <spa/pod/builder.h>
+#include <spa/pod/iter.h>
+#include <spa/utils/result.h>
+#include <spa/utils/type.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include <utility>
+
+namespace {
+void TrampolineProcess(void* aData)
+{
+    static_cast<SinkNode*>(aData)->Process();
+}
+
+void TrampolineStateChanged(void* aData, pw_stream_state /*aOld*/,
+                            pw_stream_state aState, const char* aError)
+{
+    static_cast<SinkNode*>(aData)->StateChanged(static_cast<int>(aState), aError);
+}
+
+void TrampolineParamChanged(void* aData, uint32_t aId, const struct spa_pod* aParam)
+{
+    static_cast<SinkNode*>(aData)->ParamChanged(aId, aParam);
+}
+
+const pw_stream_events kStreamEvents = {
+    .version = PW_VERSION_STREAM_EVENTS,
+    .state_changed = TrampolineStateChanged,
+    .param_changed = TrampolineParamChanged,
+    .process = TrampolineProcess,
+};
+} // namespace
+
+SinkNode::SinkNode(PipeWireRuntime& aRt, std::string aName, std::string aDescription)
+    : iRt(aRt), iName(std::move(aName)), iDescription(std::move(aDescription))
+{
+}
+
+SinkNode::~SinkNode()
+{
+    Destroy();
+}
+
+bool SinkNode::Create()
+{
+    PipeWireRuntime::Locked locked(iRt);
+
+    pw_properties* props = pw_properties_new(
+        PW_KEY_MEDIA_CLASS, "Audio/Sink",
+        PW_KEY_NODE_NAME, iName.c_str(),
+        PW_KEY_NODE_DESCRIPTION, iDescription.c_str(),
+        PW_KEY_NODE_VIRTUAL, "true",
+        PW_KEY_MEDIA_ROLE, "Music",
+        PW_KEY_PRIORITY_SESSION, "0",
+        PW_KEY_PRIORITY_DRIVER, "0",
+        nullptr);
+
+    iStream = pw_stream_new(iRt.Core(), iName.c_str(), props);
+    if (iStream == nullptr) {
+        LOG_ERR("sink %s: pw_stream_new failed", iName.c_str());
+        return false;
+    }
+
+    iListener = new spa_hook{};
+    pw_stream_add_listener(iStream, iListener, &kStreamEvents, this);
+
+    // Advertise a single fixed format for now (S16 / 48 kHz / stereo).
+    // Milestone 4 will offer multiple formats and negotiate.
+    uint8_t buffer[1024];
+    spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+    spa_audio_info_raw info = {};
+    info.format = SPA_AUDIO_FORMAT_S16;
+    info.rate = 48000;
+    info.channels = 2;
+    info.position[0] = SPA_AUDIO_CHANNEL_FL;
+    info.position[1] = SPA_AUDIO_CHANNEL_FR;
+
+    const spa_pod* params[1];
+    params[0] = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info);
+
+    int res = pw_stream_connect(
+        iStream, PW_DIRECTION_INPUT, PW_ID_ANY,
+        static_cast<pw_stream_flags>(PW_STREAM_FLAG_MAP_BUFFERS |
+                                     PW_STREAM_FLAG_RT_PROCESS),
+        params, 1);
+    if (res < 0) {
+        LOG_ERR("sink %s: pw_stream_connect failed: %s", iName.c_str(), spa_strerror(res));
+        pw_stream_destroy(iStream);
+        iStream = nullptr;
+        delete iListener;
+        iListener = nullptr;
+        return false;
+    }
+
+    LOG_INFO("sink %s: created (\"%s\")", iName.c_str(), iDescription.c_str());
+    return true;
+}
+
+void SinkNode::Destroy()
+{
+    if (iStream == nullptr) {
+        return;
+    }
+    {
+        PipeWireRuntime::Locked locked(iRt);
+        pw_stream_destroy(iStream);
+        iStream = nullptr;
+    }
+    delete iListener;
+    iListener = nullptr;
+    LOG_INFO("sink %s: destroyed", iName.c_str());
+}
+
+void SinkNode::StateChanged(int aState, const char* aError)
+{
+    LOG_INFO("sink %s: state %s%s%s", iName.c_str(),
+             pw_stream_state_as_string(static_cast<pw_stream_state>(aState)),
+             aError ? " - " : "", aError ? aError : "");
+
+    iStreaming = (aState == PW_STREAM_STATE_STREAMING);
+    if (!iStreaming && iActive) {
+        iActive = false;
+        if (iActiveCb) {
+            iActiveCb(false);
+        }
+    }
+}
+
+void SinkNode::Process()
+{
+    pw_buffer* b = pw_stream_dequeue_buffer(iStream);
+    if (b == nullptr) {
+        return;
+    }
+    spa_data& d = b->buffer->datas[0];
+    if (d.data != nullptr && d.chunk != nullptr) {
+        const uint32_t size = d.chunk->size;
+        const uint32_t offset = d.chunk->offset;
+        if (size > 0) {
+            const uint8_t* ptr = static_cast<const uint8_t*>(d.data) + offset;
+            iRing.Write(ptr, size);
+            iFrames.fetch_add(size, std::memory_order_relaxed);
+            if (!iActive && iStreaming) {
+                // Only activate on non-silent audio — pavucontrol monitors
+                // cause streaming with all-zero buffers.
+                bool silent = true;
+                const uint32_t check = size < 64 ? size : 64;
+                for (uint32_t i = 0; i < check; ++i) {
+                    if (ptr[i] != 0) { silent = false; break; }
+                }
+                if (!silent) {
+                    iActive = true;
+                    if (iActiveCb) {
+                        iActiveCb(true);
+                    }
+                }
+            }
+        }
+    }
+    pw_stream_queue_buffer(iStream, b);
+}
+
+static const spa_pod* BuildVolumeProps(spa_pod_builder* aBuilder, float aVolume, bool aMute)
+{
+    const float vols[2] = {aVolume, aVolume};
+    return static_cast<const spa_pod*>(
+        spa_pod_builder_add_object(aBuilder,
+            SPA_TYPE_OBJECT_Props, SPA_PARAM_Props,
+            SPA_PROP_channelVolumes, SPA_POD_Array(sizeof(float), SPA_TYPE_Float, 2, vols),
+            SPA_PROP_mute,          SPA_POD_Bool(aMute)));
+}
+
+void SinkNode::ParamChanged(uint32_t aId, const spa_pod* aParam)
+{
+    if (aParam == nullptr || aId != SPA_PARAM_Props) {
+        return;
+    }
+    if (SPA_POD_TYPE(aParam) != SPA_TYPE_Object) {
+        return;
+    }
+
+    float vol = 1.0f;
+    bool mute = false;
+    bool gotVol = false;
+    bool gotMute = false;
+
+    const struct spa_pod_prop* prop;
+    SPA_POD_OBJECT_FOREACH(reinterpret_cast<const struct spa_pod_object*>(aParam), prop) {
+        if (prop->key == SPA_PROP_channelVolumes) {
+            float vols[8] = {};
+            const uint32_t n = spa_pod_copy_array(
+                &prop->value, SPA_TYPE_Float, vols,
+                static_cast<uint32_t>(sizeof(vols) / sizeof(vols[0])));
+            if (n > 0) {
+                float maxVol = 0.0f;
+                for (uint32_t i = 0; i < n; ++i) {
+                    maxVol = std::max(maxVol, vols[i]);
+                }
+                vol = maxVol;
+                gotVol = true;
+            }
+        } else if (prop->key == SPA_PROP_mute) {
+            bool m = false;
+            if (spa_pod_get_bool(&prop->value, &m) == 0) {
+                mute = m;
+                gotMute = true;
+            }
+        }
+    }
+
+    if (!gotVol && !gotMute) {
+        return;
+    }
+
+    // Consume matching echoes from internal pw_stream_set_param() calls.
+    if (iSuppressVolumeEcho && gotVol && std::fabs(vol - iExpectedVolumeEcho) < 0.01f) {
+        iSuppressVolumeEcho = false;
+        gotVol = false;
+    }
+    if (iSuppressMuteEcho && gotMute && mute == iExpectedMuteEcho) {
+        iSuppressMuteEcho = false;
+        gotMute = false;
+    }
+
+    if (!gotVol && !gotMute) {
+        return;
+    }
+
+    // User-driven change: relay to device via callback.
+    if (iVolumeCb) {
+        iVolumeCb(gotVol, vol, gotMute, mute);
+    }
+
+    // Reset channelVolumes to unity so the PCM data arriving in Process() is
+    // always at full amplitude.  Mark the reset so the resulting echo is
+    // swallowed above.
+    if (gotVol && iStream != nullptr) {
+        iSuppressVolumeEcho = true;
+        iExpectedVolumeEcho = 1.0f;
+        iSuppressMuteEcho = true;
+        iExpectedMuteEcho = mute;
+        uint8_t buf[256];
+        spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+        const spa_pod* p = BuildVolumeProps(&b, 1.0f, mute);
+        pw_stream_set_param(iStream, SPA_PARAM_Props, p);
+    }
+}
+
+void SinkNode::SetVolumeProps(float aVolume, bool aMute)
+{
+    if (iStream == nullptr) {
+        return;
+    }
+    // Caller already holds the PipeWire thread-loop lock.
+    iSuppressVolumeEcho = true;
+    iExpectedVolumeEcho = aVolume;
+    iSuppressMuteEcho = true;
+    iExpectedMuteEcho = aMute;
+    uint8_t buf[256];
+    spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+    const spa_pod* p = BuildVolumeProps(&b, aVolume, aMute);
+    pw_stream_set_param(iStream, SPA_PARAM_Props, p);
+}

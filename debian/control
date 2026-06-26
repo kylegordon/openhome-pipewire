@@ -1,0 +1,30 @@
+Source: openhome-pipewire
+Section: sound
+Priority: optional
+Maintainer: Kyle Gordon <kyle.gordon@linn.co.uk>
+Build-Depends:
+ debhelper-compat (= 13),
+ meson (>= 1.0),
+ ninja-build,
+ pkg-config,
+ libpipewire-0.3-dev,
+ libspa-0.2-dev,
+ python3,
+ rsync,
+Standards-Version: 4.7.0
+Homepage: https://github.com/kylegordon/openhome-pipewire
+Rules-Requires-Root: no
+
+Package: openhome-pipewire
+Architecture: any
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ pipewire,
+Description: Linn/OpenHome Songcast output sinks for PipeWire
+ openhome-pipewire scans the local network for Linn / OpenHome devices that
+ expose the Songcast Receiver service and presents each as a PipeWire output
+ sink, so it appears in the desktop volume-slider output dropdown.
+ .
+ Selecting such a sink streams the audio routed to it to the device over
+ Songcast (OHM/OHU) and tells the device to render it.

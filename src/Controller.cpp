@@ -1,0 +1,609 @@
+#include "Controller.h"
+
+#include "Helpers.h"
+#include "Log.h"
+#include "SenderPump.h"
+#include "ohnet/OhNetHelpers.h"
+#include "ohnet/OhNetRuntime.h"
+#include "ohnet/SongcastSender.h"
+#include "pipewire/AudioRing.h"
+#include "pipewire/PipeWireRuntime.h"
+#include "pipewire/SinkNode.h"
+
+#include <chrono>
+#include <cmath>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <OpenHome/Buffer.h>
+#include <OpenHome/Net/Core/CpDevice.h>
+#include <OpenHome/Net/Core/CpDeviceUpnp.h>
+#include <OpenHome/Net/Core/FunctorCpDevice.h>
+#include <OpenHome/Net/Core/CpAvOpenhomeOrgProduct1.h>
+#include <OpenHome/Net/Core/CpAvOpenhomeOrgReceiver1.h>
+#include <OpenHome/Net/Core/CpAvOpenhomeOrgVolume1.h>
+
+using namespace OpenHome;
+using namespace OpenHome::Net;
+
+namespace {
+constexpr uint32_t kRate = 48000;
+constexpr uint32_t kChannels = 2;
+constexpr uint32_t kBitDepth = 16;
+constexpr uint32_t kSampleBytes = kBitDepth / 8;
+constexpr TUint kDefaultVolumeMax = 80;
+constexpr TUint kDefaultVolume = 30;
+
+float Clamp01(float aValue)
+{
+    if (aValue < 0.0f) return 0.0f;
+    if (aValue > 1.0f) return 1.0f;
+    return aValue;
+}
+
+// PipeWire channelVolumes are linear gain [0,1], while desktop slider
+// percentages are perceived loudness. Use a perceptual curve so ~50% in the
+// shell maps close to ~50% of the OpenHome effective range.
+float LinearToPerceptual(float aLinear)
+{
+    return std::cbrt(Clamp01(aLinear));
+}
+
+// Inverse of the above mapping when reflecting device volume back to PipeWire.
+float PerceptualToLinear(float aPerceptual)
+{
+    const float p = Clamp01(aPerceptual);
+    return p * p * p;
+}
+
+int FindReceiverSourceIndex(CpProxyAvOpenhomeOrgProduct1& aProduct)
+{
+    TUint count = 0;
+    aProduct.SyncSourceCount(count);
+    for (TUint i = 0; i < count; i++) {
+        Brh systemName, type, name;
+        TBool visible = false;
+        aProduct.SyncSource(i, systemName, type, name, visible);
+        if (!visible) {
+            continue;
+        }
+        std::string t = ToStd(type);
+        std::string n = ToStd(name);
+        for (auto& c : t) c = std::tolower(static_cast<unsigned char>(c));
+        for (auto& c : n) c = std::tolower(static_cast<unsigned char>(c));
+        if (t == "receiver" || n.find("songcast") != std::string::npos) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+} // namespace
+
+Controller::Device::~Device() = default;
+
+Controller::Controller(OhNetRuntime& aOhNet, PipeWireRuntime& aPipeWire)
+    : iOhNet(aOhNet), iPipeWire(aPipeWire)
+{
+}
+
+Controller::~Controller()
+{
+    Stop();
+}
+
+void Controller::Start()
+{
+    LOG_INFO("controller: discovering OpenHome Receiver devices");
+    iOhNet.SetSubnetChangedCallback([this](TIpAddress a) { OnSubnetChanged(a); });
+    iWorker = std::thread(&Controller::WorkerLoop, this);
+    iList = new CpDeviceListUpnpServiceType(
+        *iOhNet.Cp(), Brn("av.openhome.org"), Brn("Receiver"), 1,
+        MakeFunctorCpDevice(*this, &Controller::Added),
+        MakeFunctorCpDevice(*this, &Controller::Removed));
+}
+
+void Controller::Stop()
+{
+    delete iList;
+    iList = nullptr;
+
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        iWorkerStop = true;
+    }
+    iWorkCv.notify_one();
+    if (iWorker.joinable()) {
+        iWorker.join();
+    }
+
+    std::vector<std::shared_ptr<Device>> devs;
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        for (auto& [udn, dev] : iDevices) {
+            dev->iSink->SetActiveCallback(nullptr);
+            devs.push_back(dev);
+        }
+        iDevices.clear();
+    }
+
+    for (auto& dev : devs) {
+        if (dev->iPump) {
+            dev->iPump->Stop();
+        }
+        dev->iSink.reset();
+        dev->iVolume.reset();
+        dev->iReceiver.reset();
+        dev->iProduct.reset();
+        dev->iSender.reset();
+        if (dev->iDevice != nullptr) {
+            dev->iDevice->RemoveRef();
+        }
+    }
+}
+
+void Controller::Added(CpDevice& aDevice)
+{
+    const std::string udn = ToStd(aDevice.Udn());
+    std::string friendly;
+    Brh value;
+    if (aDevice.GetAttribute("Upnp.FriendlyName", value) && value.Bytes() > 0) {
+        friendly = ToStd(value);
+    } else {
+        friendly = udn;
+    }
+    LOG_INFO("controller: + device %s (\"%s\")", udn.c_str(), friendly.c_str());
+
+    aDevice.AddRef();
+
+    auto dev = std::make_shared<Device>();
+    dev->iDevice = &aDevice;
+
+    uint32_t channel;
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        channel = ++iNextChannel;
+    }
+
+    dev->iSender = std::make_unique<SongcastSender>(iOhNet, Sanitise(udn), friendly, channel);
+    dev->iProduct = std::make_unique<CpProxyAvOpenhomeOrgProduct1>(aDevice);
+    dev->iReceiver = std::make_unique<CpProxyAvOpenhomeOrgReceiver1>(aDevice);
+    dev->iVolume = std::make_unique<CpProxyAvOpenhomeOrgVolume1>(aDevice);
+    dev->iSink = std::make_unique<SinkNode>(iPipeWire, NodeName(udn), friendly);
+    dev->iPump = std::make_unique<SenderPump>(dev->iSink->Ring(), *dev->iSender, kSampleBytes);
+
+    dev->iSink->SetActiveCallback([this, udn](bool a) { OnActive(udn, a); });
+    dev->iSink->SetVolumeCallback(
+        [this, udn](bool hasVol, float v, bool hasMute, bool m) {
+            OnVolumeChanged(udn, hasVol, v, hasMute, m);
+        });
+    if (!dev->iSink->Create()) {
+        LOG_ERR("controller: failed to create sink for %s", udn.c_str());
+        aDevice.RemoveRef();
+        return;
+    }
+
+    // Prime sink slider from device volume at startup. If querying fails,
+    // default to a safe 30/80 instead of full scale.
+    TUint currentVol = kDefaultVolume;
+    TBool currentMute = false;
+    try {
+        TUint volMax = kDefaultVolumeMax;
+        TUint volUnity = 0;
+        TUint volSteps = 0;
+        TUint milliDbPerStep = 0;
+        TUint balMax = 0;
+        TUint fadeMax = 0;
+        dev->iVolume->SyncCharacteristics(
+            volMax, volUnity, volSteps, milliDbPerStep, balMax, fadeMax);
+        dev->iVolumeHardMax = (volMax > 0) ? volMax : kDefaultVolumeMax;
+
+        TUint volLimit = dev->iVolumeHardMax;
+        dev->iVolume->SyncVolumeLimit(volLimit);
+        dev->iVolumeLimit = (volLimit > 0) ? volLimit : dev->iVolumeHardMax;
+
+        dev->iVolumeMax = std::min(dev->iVolumeHardMax, dev->iVolumeLimit);
+        if (dev->iVolumeMax == 0) {
+            dev->iVolumeMax = kDefaultVolumeMax;
+        }
+        dev->iVolume->SyncVolume(currentVol);
+        dev->iVolume->SyncMute(currentMute);
+    } catch (OpenHome::Exception& e) {
+        LOG_WARN("controller: initial volume query failed for %s: %s; using default %u/%u",
+                 udn.c_str(), e.Message(), kDefaultVolume, kDefaultVolumeMax);
+        dev->iVolumeMax = kDefaultVolumeMax;
+        currentVol = kDefaultVolume;
+        currentMute = false;
+    }
+
+    if (dev->iSink) {
+        const float perceptual = static_cast<float>(currentVol) /
+                                 static_cast<float>(dev->iVolumeMax);
+        LOG_INFO("controller: volume caps for %s -> hard_max=%u soft_limit=%u effective_max=%u start_volume=%u mute=%d",
+                 udn.c_str(), dev->iVolumeHardMax, dev->iVolumeLimit, dev->iVolumeMax,
+                 currentVol, static_cast<int>(currentMute));
+        PipeWireRuntime::Locked locked(iPipeWire);
+        dev->iSink->SetVolumeProps(PerceptualToLinear(perceptual), static_cast<bool>(currentMute));
+    }
+
+    // Subscribe for live device-side updates so external Linn/OpenHome control
+    // apps are reflected back into the desktop slider/mute state.
+    try {
+        Functor f = MakeFunctor(*this, &Controller::OnVolumePropertyChanged);
+        dev->iVolume->SetPropertyVolumeChanged(f);
+        dev->iVolume->SetPropertyMuteChanged(f);
+        dev->iVolume->SetPropertyVolumeLimitChanged(f);
+        dev->iVolume->Subscribe();
+    } catch (OpenHome::Exception& e) {
+        LOG_WARN("controller: volume subscription failed for %s: %s", udn.c_str(), e.Message());
+    }
+
+    std::lock_guard<std::mutex> lock(iMutex);
+    iDevices.emplace(udn, std::move(dev));
+}
+
+void Controller::Removed(CpDevice& aDevice)
+{
+    const std::string udn = ToStd(aDevice.Udn());
+    LOG_INFO("controller: - device %s", udn.c_str());
+
+    std::shared_ptr<Device> dev;
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        auto it = iDevices.find(udn);
+        if (it == iDevices.end()) {
+            return;
+        }
+        dev = it->second;
+        iDevices.erase(it);
+    }
+    if (dev->iPump) {
+        dev->iPump->Stop();
+    }
+    dev->iSink.reset();
+    dev->iVolume.reset();
+    dev->iReceiver.reset();
+    dev->iProduct.reset();
+    dev->iSender.reset();
+    if (dev->iDevice != nullptr) {
+        dev->iDevice->RemoveRef();
+    }
+}
+
+void Controller::OnActive(const std::string& aUdn, bool aActive)
+{
+    LOG_INFO("controller: OnActive udn=%s active=%d", aUdn.c_str(), aActive);
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        // Replace any pending activation item for the same device. This avoids
+        // queue growth and stale debounce work when PipeWire rapidly flips
+        // streaming/paused during volume-key events.
+        for (auto it = iWorkQueue.begin(); it != iWorkQueue.end(); ) {
+            const bool isActivation =
+                (it->kind == WorkItem::Kind::kActivate || it->kind == WorkItem::Kind::kDeactivate);
+            if (isActivation && it->udn == aUdn) {
+                it = iWorkQueue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        WorkItem item;
+        item.udn = aUdn;
+        item.kind = aActive ? WorkItem::Kind::kActivate : WorkItem::Kind::kDeactivate;
+        iWorkQueue.push_back(std::move(item));
+    }
+    iWorkCv.notify_one();
+}
+
+void Controller::OnVolumeChanged(const std::string& aUdn, bool aHasVolume, float aVolume,
+                                 bool aHasMute, bool aMute)
+{
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        if (aHasVolume) {
+            WorkItem volItem;
+            volItem.udn = aUdn;
+            volItem.kind = WorkItem::Kind::kSetVolume;
+            volItem.volume = LinearToPerceptual(aVolume);
+            iWorkQueue.push_back(std::move(volItem));
+        }
+        if (aHasMute) {
+            WorkItem muteItem;
+            muteItem.udn = aUdn;
+            muteItem.kind = WorkItem::Kind::kSetMute;
+            muteItem.mute = aMute;
+            iWorkQueue.push_back(std::move(muteItem));
+        }
+    }
+    iWorkCv.notify_one();
+}
+
+void Controller::OnVolumePropertyChanged()
+{
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        for (const auto& q : iWorkQueue) {
+            if (q.kind == WorkItem::Kind::kSyncAllDeviceVolumeState) {
+                return; // coalesce repeated property notifications
+            }
+        }
+        WorkItem item;
+        item.kind = WorkItem::Kind::kSyncAllDeviceVolumeState;
+        iWorkQueue.push_back(std::move(item));
+    }
+    iWorkCv.notify_one();
+}
+
+void Controller::SyncDeviceVolumeState(Device& aDev, const std::string& aUdn)
+{
+    if (aDev.iVolume == nullptr || aDev.iSink == nullptr) {
+        return;
+    }
+    try {
+        TUint hardMax = 0;
+        TUint volume = 0;
+        TBool mute = false;
+
+        // Prefer evented properties; fall back to sync actions if needed.
+        try {
+            aDev.iVolume->PropertyVolumeMax(hardMax);
+            aDev.iVolume->PropertyVolume(volume);
+            aDev.iVolume->PropertyMute(mute);
+            aDev.iVolume->PropertyVolumeLimit(aDev.iVolumeLimit);
+        } catch (OpenHome::Exception&) {
+            TUint volUnity = 0;
+            TUint volSteps = 0;
+            TUint milliDbPerStep = 0;
+            TUint balMax = 0;
+            TUint fadeMax = 0;
+            aDev.iVolume->SyncCharacteristics(
+                hardMax, volUnity, volSteps, milliDbPerStep, balMax, fadeMax);
+            aDev.iVolume->SyncVolume(volume);
+            aDev.iVolume->SyncMute(mute);
+            aDev.iVolume->SyncVolumeLimit(aDev.iVolumeLimit);
+        }
+
+        aDev.iVolumeHardMax = (hardMax > 0) ? hardMax : aDev.iVolumeHardMax;
+        if (aDev.iVolumeLimit == 0) {
+            aDev.iVolumeLimit = aDev.iVolumeHardMax;
+        }
+        aDev.iVolumeMax = std::min(aDev.iVolumeHardMax, aDev.iVolumeLimit);
+        if (aDev.iVolumeMax == 0) {
+            aDev.iVolumeMax = kDefaultVolumeMax;
+        }
+
+        const TUint clampedVolume = std::min(volume, aDev.iVolumeMax);
+        const float perceptual = static_cast<float>(clampedVolume) /
+                                 static_cast<float>(aDev.iVolumeMax);
+
+        PipeWireRuntime::Locked locked(iPipeWire);
+        aDev.iSink->SetVolumeProps(PerceptualToLinear(perceptual), static_cast<bool>(mute));
+        LOG_INFO("controller: synced device volume for %s -> vol=%u limit=%u max=%u mute=%d",
+                 aUdn.c_str(), clampedVolume, aDev.iVolumeLimit, aDev.iVolumeMax,
+                 static_cast<int>(mute));
+    } catch (OpenHome::Exception& e) {
+        LOG_WARN("controller: sync device volume failed for %s: %s", aUdn.c_str(), e.Message());
+    }
+}
+
+void Controller::OnSubnetChanged(TIpAddress aNewAdapter)
+{
+    LOG_INFO("controller: network adapter changed to %s, scheduling sender rebind",
+             DottedQuad(aNewAdapter).c_str());
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        for (auto it = iWorkQueue.begin(); it != iWorkQueue.end(); ) {
+            if (it->kind == WorkItem::Kind::kRebindAllSenders) {
+                it = iWorkQueue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        WorkItem item;
+        item.kind = WorkItem::Kind::kRebindAllSenders;
+        item.adapter = aNewAdapter;
+        iWorkQueue.push_back(std::move(item));
+    }
+    iWorkCv.notify_one();
+}
+
+void Controller::ApplyActive(Device& aDev, bool aActive)
+{
+    std::lock_guard<std::mutex> lock(aDev.iControl);
+    if (aActive) {
+        LOG_INFO("controller: sink active -> start streaming");
+        aDev.iSender->SetAudioFormat(kRate, kChannels, kBitDepth);
+        aDev.iSender->SetTrack("openhome-pipewire", "");
+        aDev.iPump->Start();
+
+        if (aDev.iReceiver != nullptr && aDev.iProduct != nullptr) {
+            const std::string uri = aDev.iSender->SenderUri();
+            const std::string meta = aDev.iSender->SenderMetadata();
+            LOG_INFO("controller: SetSender uri=\"%s\"", uri.c_str());
+            try {
+                int srcIdx = FindReceiverSourceIndex(*aDev.iProduct);
+                if (srcIdx >= 0) {
+                    LOG_INFO("controller: switching Product to Receiver source (index %d)", srcIdx);
+                    aDev.iProduct->SyncSetSourceIndex(static_cast<TUint>(srcIdx));
+                } else {
+                    LOG_WARN("controller: no Receiver source found on device");
+                }
+                aDev.iReceiver->SyncStop();
+                aDev.iReceiver->SyncSetSender(Brn(uri.c_str()), Brn(meta.c_str()));
+                aDev.iReceiver->SyncPlay();
+                LOG_INFO("controller: SetSender + Play succeeded");
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                Brh transportState;
+                aDev.iReceiver->SyncTransportState(transportState);
+                LOG_INFO("controller: Receiver TransportState = \"%s\"",
+                         ToStd(transportState).c_str());
+            } catch (Exception& e) {
+                LOG_ERR("controller: SetSender/Play failed: %s", e.Message());
+            }
+        } else if (aDev.iReceiver == nullptr) {
+            LOG_INFO("controller: no receiver proxy (test sink?)");
+        }
+    } else {
+        LOG_INFO("controller: sink idle -> stop streaming");
+        if (aDev.iReceiver != nullptr) {
+            try {
+                aDev.iReceiver->SyncStop();
+            } catch (Exception& e) {
+                LOG_ERR("controller: Stop failed: %s", e.Message());
+            }
+        }
+        aDev.iPump->Stop();
+    }
+}
+
+void Controller::WorkerLoop()
+{
+    while (true) {
+        WorkItem item;
+        {
+            std::unique_lock<std::mutex> lock(iMutex);
+            iWorkCv.wait(lock, [this]() { return iWorkerStop || !iWorkQueue.empty(); });
+            if (iWorkerStop) {
+                return;
+            }
+            item = std::move(iWorkQueue.front());
+            iWorkQueue.pop_front();
+        }
+
+        if (item.kind == WorkItem::Kind::kSyncAllDeviceVolumeState) {
+            std::vector<std::pair<std::string, std::shared_ptr<Device>>> devices;
+            {
+                std::lock_guard<std::mutex> lock(iMutex);
+                devices.reserve(iDevices.size());
+                for (auto& [udn, dev] : iDevices) {
+                    devices.emplace_back(udn, dev);
+                }
+            }
+            for (auto& [udn, dev] : devices) {
+                SyncDeviceVolumeState(*dev, udn);
+            }
+            continue;
+        }
+
+        if (item.kind == WorkItem::Kind::kRebindAllSenders) {
+            std::vector<std::pair<std::string, std::shared_ptr<Device>>> devices;
+            {
+                std::lock_guard<std::mutex> lock(iMutex);
+                devices.reserve(iDevices.size());
+                for (auto& [udn, dev] : iDevices) {
+                    devices.emplace_back(udn, dev);
+                }
+            }
+            for (auto& [udn, dev] : devices) {
+                if (!dev->iSender) {
+                    continue;
+                }
+                try {
+                    dev->iSender->SetInterface(item.adapter);
+                } catch (OpenHome::Exception& e) {
+                    LOG_WARN("controller: SetInterface failed for %s: %s", udn.c_str(), e.Message());
+                }
+            }
+            continue;
+        }
+
+        // Volume / mute work items: relay directly to the device.
+        if (item.kind == WorkItem::Kind::kSetVolume || item.kind == WorkItem::Kind::kSetMute) {
+            std::shared_ptr<Device> dev;
+            {
+                std::lock_guard<std::mutex> lock(iMutex);
+                auto it = iDevices.find(item.udn);
+                if (it == iDevices.end()) continue;
+                dev = it->second;
+            }
+            if (dev->iVolume == nullptr) continue;
+            try {
+                if (item.kind == WorkItem::Kind::kSetVolume) {
+                    const float p = Clamp01(item.volume);
+                    const TUint devVol = static_cast<TUint>(
+                        p * static_cast<float>(dev->iVolumeMax) + 0.5f);
+                    LOG_INFO("controller: SetVolume %u (perceptual=%.2f max=%u)",
+                             devVol, p, dev->iVolumeMax);
+                    dev->iVolume->SyncSetVolume(devVol);
+                } else {
+                    LOG_INFO("controller: SetMute %d", static_cast<int>(item.mute));
+                    dev->iVolume->SyncSetMute(static_cast<TBool>(item.mute));
+                }
+            } catch (OpenHome::Exception& e) {
+                LOG_WARN("controller: volume command failed: %s", e.Message());
+            }
+            continue;
+        }
+
+        // Activation / deactivation work items.
+        const bool activating = (item.kind == WorkItem::Kind::kActivate);
+        if (activating) {
+            {
+                std::unique_lock<std::mutex> lock(iMutex);
+                const bool wokeEarly = iWorkCv.wait_for(
+                    lock, std::chrono::milliseconds(600),
+                    [this]() {
+                        if (iWorkerStop) {
+                            return true;
+                        }
+                        for (const auto& q : iWorkQueue) {
+                            if (q.kind == WorkItem::Kind::kSetVolume ||
+                                q.kind == WorkItem::Kind::kSetMute ||
+                                q.kind == WorkItem::Kind::kSyncAllDeviceVolumeState) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    });
+                if (iWorkerStop) {
+                    return;
+                }
+                if (wokeEarly) {
+                    // Let urgent volume/property work run first; retry this
+                    // activation later if still relevant.
+                    iWorkQueue.push_back(std::move(item));
+                    continue;
+                }
+            }
+            std::lock_guard<std::mutex> lock(iMutex);
+            auto it = iDevices.find(item.udn);
+            if (it == iDevices.end()) {
+                continue;
+            }
+            if (!it->second->iSink || !it->second->iSink->IsActive()) {
+                LOG_INFO("controller: debounce: sink no longer active, skipping activation");
+                continue;
+            }
+        }
+
+        std::shared_ptr<Device> dev;
+        {
+            std::lock_guard<std::mutex> lock(iMutex);
+            auto it = iDevices.find(item.udn);
+            if (it == iDevices.end()) {
+                continue;
+            }
+            dev = it->second;
+        }
+        ApplyActive(*dev, activating);
+    }
+}
+
+void Controller::CreateTestSink()
+{
+    LOG_INFO("controller: creating test sink (OHP_TEST_SINK)");
+    auto dev = std::make_shared<Device>();
+    dev->iSender = std::make_unique<SongcastSender>(iOhNet, "test", "Songcast Test Sink", 0);
+    dev->iSink = std::make_unique<SinkNode>(iPipeWire, "openhome.test", "Songcast Test Sink");
+    dev->iPump = std::make_unique<SenderPump>(dev->iSink->Ring(), *dev->iSender, kSampleBytes);
+
+    const std::string udn = "__test__";
+    dev->iSink->SetActiveCallback([this, udn](bool a) { OnActive(udn, a); });
+    if (!dev->iSink->Create()) {
+        LOG_ERR("controller: failed to create test sink");
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(iMutex);
+    iDevices.emplace(udn, std::move(dev));
+}

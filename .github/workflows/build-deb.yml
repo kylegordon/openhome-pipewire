@@ -1,0 +1,75 @@
+name: build-deb
+
+# Builds the Debian package inside the same docker/Dockerfile used for local
+# dev, so CI and local builds are identical. Runs as a gate on PRs/pushes and,
+# on a published release, attaches the .deb assets to that release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up QEMU (for non-native arch)
+        if: matrix.arch == 'arm64'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Sync package version to release tag
+        if: github.event_name == 'release'
+        run: |
+          V="${{ github.event.release.tag_name }}"; V="${V#v}"
+          sed -i -E "1 s/^(openhome-pipewire) \([^)]*\)/\1 ($V)/" debian/changelog
+          head -n1 debian/changelog
+
+      - name: Build toolchain image
+        run: docker build --platform linux/${{ matrix.arch }} -t openhome-pipewire-dev -f docker/Dockerfile docker
+
+      - name: Build OpenHome libraries
+        run: |
+          docker run --rm --platform linux/${{ matrix.arch }} \
+            -v "$PWD":/work -w /work \
+            openhome-pipewire-dev \
+            bash scripts/build-openhome.sh
+
+      - name: Build and run tests
+        run: |
+          docker run --rm --platform linux/${{ matrix.arch }} \
+            -v "$PWD":/work -w /work \
+            openhome-pipewire-dev \
+            bash -c 'meson setup build --reconfigure 2>/dev/null || meson setup build; ninja -C build; meson test -C build --print-errorlogs'
+
+      - name: Build .deb
+        run: |
+          mkdir -p dist
+          docker run --rm --platform linux/${{ matrix.arch }} \
+            -v "$PWD":/work/src -w /work/src \
+            openhome-pipewire-dev \
+            bash -c 'dpkg-buildpackage -rfakeroot -us -uc -b && cp /work/*.deb /work/src/dist/'
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+
+      - name: Attach .deb to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.deb
