@@ -8,7 +8,8 @@
 #   make shell     interactive shell in the build container
 #   make clean     remove build output
 
-IMAGE      ?= openhome-pipewire-dev
+CODENAME   ?= trixie
+IMAGE      ?= openhome-pipewire-dev-$(CODENAME)
 PWD_DIR    := $(shell pwd)
 UIDGID     := $(shell id -u):$(shell id -g)
 
@@ -22,7 +23,7 @@ DOCKER_RUN = docker run --rm -t \
 .PHONY: image openhome build test deb shell clean distclean
 
 image:
-	docker build -t $(IMAGE) -f docker/Dockerfile docker
+	docker build -t $(IMAGE) --build-arg DEBIAN_CODENAME=$(CODENAME) -f docker/Dockerfile docker
 
 openhome: image
 	$(DOCKER_RUN) bash scripts/build-openhome.sh

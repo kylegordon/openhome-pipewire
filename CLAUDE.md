@@ -32,11 +32,14 @@ and calls `OhmSenderDriver::SendAudio` (packetises + UDP sends).
 
 ## Building
 
-All building runs inside a Docker container (Debian 13 / trixie). Host needs only
+All building runs inside a Docker container (Debian 11–14). Host needs only
 `docker` + `make`.
 
+The default codename is `trixie`; use `CODENAME=<codename> make image` to target a
+different distro (e.g. `CODENAME=bookworm make image` for Debian 12/bookworm).
+
 ```sh
-make image      # build the toolchain image (once)
+make image      # build the toolchain image for the default codename (trixie)
 make openhome   # build pinned OpenHome submodules (once)
 make build      # compile the daemon
 make test       # run unit tests

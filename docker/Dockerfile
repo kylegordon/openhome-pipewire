@@ -4,7 +4,8 @@
 # project source. The repo (with its pinned OpenHome submodules) is bind-mounted
 # at build time and compiled inside the container. Output is a Debian .deb that
 # is run on the host. See the Makefile for the docker invocations.
-FROM debian:trixie-slim
+ARG DEBIAN_CODENAME=trixie
+FROM debian:${DEBIAN_CODENAME}-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 

@@ -21,6 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
+        codename: [bullseye, bookworm, trixie, forky]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +39,7 @@ jobs:
           head -n1 debian/changelog
 
       - name: Build toolchain image
-        run: docker build --platform linux/${{ matrix.arch }} -t openhome-pipewire-dev -f docker/Dockerfile docker
+        run: docker build --platform linux/${{ matrix.arch }} --build-arg DEBIAN_CODENAME=${{ matrix.codename }} -t openhome-pipewire-dev -f docker/Dockerfile docker
 
       - name: Build OpenHome libraries
         run: |
@@ -62,10 +63,16 @@ jobs:
             openhome-pipewire-dev \
             bash -c 'dpkg-buildpackage -rfakeroot -us -uc -b && cp /work/*.deb /work/src/dist/'
 
+      - name: Rename .deb to include codename
+        run: |
+          for f in dist/*.deb; do
+            mv "$f" "${f%.deb}_${{ matrix.codename }}.deb"
+          done
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: deb-${{ matrix.arch }}
+          name: deb-${{ matrix.arch }}-${{ matrix.codename }}
           path: dist/*.deb
 
       - name: Attach .deb to release
