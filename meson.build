@@ -1,5 +1,5 @@
 project('openhome-pipewire', 'cpp',
-  version : '0.2.0',
+  version : '0.2.1',
   license : 'BSD-2-Clause',
   meson_version : '>=1.0.0',
   default_options : [
