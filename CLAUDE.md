@@ -107,7 +107,7 @@ docker/Dockerfile       build toolchain image
 scripts/                build-openhome.sh
 data/                   systemd unit file
 debian/                 Debian packaging (dh + meson)
-.github/workflows/      release-please + build-deb CI
+.github/workflows/      release + build-deb CI
 ```
 
 ## Key gotchas
@@ -149,5 +149,8 @@ inverses of each other.
 **Change audio format**: Modify the `spa_audio_info_raw` in `SinkNode::Create()` and
 update `kRate`/`kChannels`/`kBitDepth`/`kSampleBytes` in `Controller.cpp`.
 
-**Release**: Push conventional commits to `main`. release-please opens a PR; merging it
-tags + creates a GitHub Release, which triggers `build-deb.yml` to attach `.deb` assets.
+**Release**: Push commits to `main`. The release workflow opens a version-bump PR; merging it
+creates a GitHub Release (tagged `v{version}` from `meson.build`), which triggers
+`build-deb.yml` to attach `.deb` assets. Merge the release PR using **Squash and merge**
+(not a regular merge commit) — the publish job gates on the commit message starting with
+`release v`, which a regular merge commit won't produce.

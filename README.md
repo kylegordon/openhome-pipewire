@@ -102,7 +102,7 @@ third_party/    pinned OpenHome submodules (ohNet, ohNetGenerated, ohSongcast)
 docker/         build/packaging toolchain image
 scripts/        build-openhome.sh (builds the submodules in-container)
 debian/         Debian packaging
-.github/        CI/CD: release-please + .deb build
+.github/        CI/CD: release + .deb build
 data/           systemd user unit
 tests/          unit tests
 ```

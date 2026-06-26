@@ -1,5 +1,4 @@
 # Changelog
 
-Releases are managed by [release-please](https://github.com/googleapis/release-please)
-from Conventional Commit messages; this file is maintained automatically from
-the first release PR onward.
+Release notes are published to the [GitHub Releases](../../releases) page.
+This file is kept as a historical record and is no longer updated automatically.
