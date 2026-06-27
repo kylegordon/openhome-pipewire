@@ -1,8 +1,5 @@
 #include "ohnet/OhNetRuntime.h"
 
-#include "Helpers.h"
-#include "Log.h"
-
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -11,6 +8,12 @@
 
 #include <OpenHome/Net/Core/OhNet.h>
 #include <OpenHome/Functor.h>
+#include <OpenHome/Private/TIpAddressUtils.h>
+
+// Local headers after ohNet to ensure our LOG_INFO macro wins over ohNet's Debug.h.
+#include "Helpers.h"
+#include "ohnet/OhNetHelpers.h"
+#include "Log.h"
 
 using namespace OpenHome;
 using namespace OpenHome::Net;
@@ -56,7 +59,9 @@ static bool ParseDottedQuad(const char* s, TIpAddress& out)
     if (a > 255 || b > 255 || c > 255 || d > 255) {
         return false;
     }
-    out = static_cast<TIpAddress>(a | (b << 8) | (c << 16) | (d << 24));
+    out = {};
+    out.iFamily = kFamilyV4;
+    out.iV4 = static_cast<uint32_t>(a | (b << 8) | (c << 16) | (d << 24));
     return true;
 }
 
@@ -70,12 +75,12 @@ TIpAddress OhNetRuntime::SelectBestAdapter()
     std::vector<NetworkAdapter*>* subnetList = iLib->CreateSubnetList();
 
     const char* wantSubnet = getenv("OHP_SUBNET");
-    TIpAddress wantAddr = 0;
+    TIpAddress wantAddr = {};
     if (wantSubnet != nullptr) {
         if (!ParseDottedQuad(wantSubnet, wantAddr)) {
             LOG_ERR("ohnet: OHP_SUBNET '%s' is not a valid dotted-quad", wantSubnet);
             Library::DestroySubnetList(subnetList);
-            return 0;
+            return kIpAddressV4AllAdapters;
         }
     }
 
@@ -83,7 +88,8 @@ TIpAddress OhNetRuntime::SelectBestAdapter()
     for (size_t i = 0; i < subnetList->size(); ++i) {
         NetworkAdapter* a = (*subnetList)[i];
         if (wantSubnet != nullptr) {
-            if (a->Subnet() == wantAddr || a->Address() == wantAddr) {
+            if (TIpAddressUtils::Equals(a->Subnet(), wantAddr) ||
+                TIpAddressUtils::Equals(a->Address(), wantAddr)) {
                 chosen = a;
                 break;
             }
@@ -95,7 +101,7 @@ TIpAddress OhNetRuntime::SelectBestAdapter()
         }
     }
 
-    TIpAddress result = chosen ? chosen->Address() : 0;
+    TIpAddress result = chosen ? chosen->Address() : kIpAddressV4AllAdapters;
     Library::DestroySubnetList(subnetList);
     return result;
 }
@@ -104,21 +110,21 @@ void OhNetRuntime::SubnetListChanged()
 {
     LOG_INFO("ohnet: subnet list changed, re-selecting adapter");
     TIpAddress newAdapter = SelectBestAdapter();
-    if (newAdapter == 0) {
+    if (TIpAddressUtils::IsZero(newAdapter)) {
         LOG_WARN("ohnet: no usable adapter after subnet change");
         return;
     }
-    if (newAdapter == iAdapter) {
+    if (TIpAddressUtils::Equals(newAdapter, iAdapter)) {
         LOG_INFO("ohnet: adapter unchanged (%s)", DottedQuad(iAdapter).c_str());
         return;
     }
 
     // Look up the subnet for the new adapter.
     std::vector<NetworkAdapter*>* subnetList = iLib->CreateSubnetList();
-    TIpAddress newSubnet = 0;
+    TIpAddress newSubnet = {};
     for (size_t i = 0; i < subnetList->size(); ++i) {
         NetworkAdapter* a = (*subnetList)[i];
-        if (a->Address() == newAdapter) {
+        if (TIpAddressUtils::Equals(a->Address(), newAdapter)) {
             newSubnet = a->Subnet();
             break;
         }
@@ -167,7 +173,7 @@ bool OhNetRuntime::Start()
     // If OHP_SUBNET is set, match by subnet address; skip the physical filter
     // so the user can force any adapter.
     const char* wantSubnet = getenv("OHP_SUBNET");
-    TIpAddress wantAddr = 0;
+    TIpAddress wantAddr = {};
     if (wantSubnet != nullptr) {
         if (!ParseDottedQuad(wantSubnet, wantAddr)) {
             LOG_ERR("ohnet: OHP_SUBNET '%s' is not a valid dotted-quad", wantSubnet);
@@ -181,7 +187,8 @@ bool OhNetRuntime::Start()
         NetworkAdapter* a = (*subnetList)[i];
         if (wantSubnet != nullptr) {
             // Manual selection: match subnet or adapter address.
-            if (a->Subnet() == wantAddr || a->Address() == wantAddr) {
+            if (TIpAddressUtils::Equals(a->Subnet(), wantAddr) ||
+                TIpAddressUtils::Equals(a->Address(), wantAddr)) {
                 chosen = a;
                 break;
             }

@@ -3,12 +3,14 @@
 #include <cstdlib>
 
 #include "Helpers.h"
-#include "Log.h"
 #include "ohnet/OhNetHelpers.h"
 #include "ohnet/OhNetRuntime.h"
 
 #include <OpenHome/Net/Core/DvDevice.h>
 #include <OpenHome/Private/Debug.h>
+
+// Log.h after ohNet so our LOG_INFO macro overrides ohNet's Debug.h definition.
+#include "Log.h"
 
 #include "OhmSender.h" // ohSongcast (third_party include dir)
 #include "Debug.h"     // ohSongcast kMedia = kApplication1

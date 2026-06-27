@@ -69,7 +69,7 @@ private:
         Kind kind = Kind::kActivate;
         float volume = 1.0f;
         bool mute = false;
-        TIpAddress adapter = 0;
+        TIpAddress adapter = {};
     };
 
     void Added(OpenHome::Net::CpDevice& aDevice);

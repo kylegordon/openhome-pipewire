@@ -60,8 +60,8 @@ private:
     OpenHome::Net::Library* iLib = nullptr;
     OpenHome::Net::CpStack* iCpStack = nullptr;
     OpenHome::Net::DvStack* iDvStack = nullptr;
-    TIpAddress iSubnet = 0;
-    TIpAddress iAdapter = 0;
+    TIpAddress iSubnet = {};
+    TIpAddress iAdapter = {};
     bool iStarted = false;
     std::function<void(TIpAddress)> iSubnetChangedCb;
 };
