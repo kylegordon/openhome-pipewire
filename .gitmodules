@@ -6,4 +6,7 @@
 	url = https://github.com/openhome/ohNetGenerated.git
 [submodule "third_party/ohSongcast"]
 	path = third_party/ohSongcast
-	url = https://github.com/openhome/ohSongcast.git
+	# TEMPORARY: pinned to fork branch pending openhome/ohSongcast#8 (TIpAddress
+	# migration for ohNet 1.40). Revert to https://github.com/openhome/ohSongcast.git
+	# once that PR merges.
+	url = https://github.com/kylegordon/ohSongcast.git
