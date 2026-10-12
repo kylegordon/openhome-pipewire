@@ -20,7 +20,7 @@ audio routed to it over Songcast and tells the device to render it.
 - Discovery + control (`SetSender`/`Play`/`Stop`) run in-process via ohNet.
 
 The OpenHome dependencies are pinned git submodules under `third_party/`
-(mutually-compatible Aug-2015 versions) and are built inside the container.
+(ohNet 1.42, ohNetGenerated 1.1, and ohSongcast) and are built inside the container.
 
 ## Building
 
