@@ -32,11 +32,12 @@ and calls `OhmSenderDriver::SendAudio` (packetises + UDP sends).
 
 ## Building
 
-All building runs inside a Docker container (Debian 11–14). Host needs only
+All building runs inside a Docker container (Debian 13–14; older releases ship
+PipeWire < 1.0, which the daemon does not support). Host needs only
 `docker` + `make`.
 
 The default codename is `trixie`; use `CODENAME=<codename> make image` to target a
-different distro (e.g. `CODENAME=bookworm make image` for Debian 12/bookworm).
+different distro (e.g. `CODENAME=forky make image` for Debian 14/forky).
 
 ```sh
 make image      # build the toolchain image for the default codename (trixie)
