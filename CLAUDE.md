@@ -133,7 +133,9 @@ debian/                 Debian packaging (dh + meson)
 - Receiver source lookup (`SelectReceiverIndex`) ignores the Product `Visible` flag.
   Hiding Songcast in Konfig sets Visible=false, but the source still exists and must
   still be selected. Type `Receiver` wins over a name containing "songcast". A failed
-  source switch is logged and doesn't block SetSender/Play.
+  source switch is logged and doesn't block SetSender/Play. After Play, `ApplyActive`
+  reads `Product.SourceIndex` back and warns on a mismatch: Receiver `TransportState`
+  "Playing" alone doesn't prove the device is on the Receiver source.
 - `OhNetRuntime` registers a subnet-change callback; when the active adapter changes,
   `Controller::OnSubnetChanged()` rebinds all live `SongcastSender` instances to the
   new adapter via `SetInterface()`. Callbacks arrive on an ohNet thread — dispatch

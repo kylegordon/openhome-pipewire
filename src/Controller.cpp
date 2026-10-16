@@ -64,11 +64,19 @@ int FindReceiverSourceIndex(CpProxyAvOpenhomeOrgProduct1& aProduct)
     std::vector<std::pair<std::string, std::string>> sources;
     for (TUint i = 0; i < count; i++) {
         Brh systemName, type, name;
-        TBool visible = false; // unused; see SelectReceiverIndex
+        TBool visible = false; // out-param required by SyncSource; ignored
         aProduct.SyncSource(i, systemName, type, name, visible);
         sources.emplace_back(ToStd(type), ToStd(name));
     }
-    return SelectReceiverIndex(sources);
+    const int index = SelectReceiverIndex(sources);
+    if (index < 0) {
+        std::string list;
+        for (const auto& src : sources) {
+            list += (list.empty() ? "" : ", ") + src.first + "/" + src.second;
+        }
+        LOG_WARN("controller: no Receiver source among %u sources: %s", count, list.c_str());
+    }
+    return index;
 }
 } // namespace
 
@@ -414,29 +422,52 @@ void Controller::ApplyActive(Device& aDev, bool aActive)
             LOG_INFO("controller: SetSender uri=\"%s\"", uri.c_str());
             // A failed source switch doesn't block Play: some firmware
             // switches to the Receiver source on Play by itself.
+            int srcIdx = -1;
             try {
-                int srcIdx = FindReceiverSourceIndex(*aDev.iProduct);
-                if (srcIdx >= 0) {
+                srcIdx = FindReceiverSourceIndex(*aDev.iProduct);
+            } catch (Exception& e) {
+                LOG_WARN("controller: source lookup failed: %s", e.Message());
+            }
+            if (srcIdx >= 0) {
+                try {
                     LOG_INFO("controller: switching Product to Receiver source (index %d)", srcIdx);
                     aDev.iProduct->SyncSetSourceIndex(static_cast<TUint>(srcIdx));
-                } else {
-                    LOG_WARN("controller: no Receiver source found on device");
+                } catch (Exception& e) {
+                    LOG_WARN("controller: SetSourceIndex(%d) failed: %s", srcIdx, e.Message());
                 }
-            } catch (Exception& e) {
-                LOG_WARN("controller: source switch failed: %s", e.Message());
             }
+            bool playing = false;
             try {
                 aDev.iReceiver->SyncStop();
                 aDev.iReceiver->SyncSetSender(Brn(uri.c_str()), Brn(meta.c_str()));
                 aDev.iReceiver->SyncPlay();
                 LOG_INFO("controller: SetSender + Play succeeded");
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-                Brh transportState;
-                aDev.iReceiver->SyncTransportState(transportState);
-                LOG_INFO("controller: Receiver TransportState = \"%s\"",
-                         ToStd(transportState).c_str());
+                playing = true;
             } catch (Exception& e) {
                 LOG_ERR("controller: SetSender/Play failed: %s", e.Message());
+            }
+            // Receiver TransportState alone doesn't prove the device is on
+            // the Receiver source, so read the Product source back too.
+            if (playing) {
+                try {
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                    Brh transportState;
+                    aDev.iReceiver->SyncTransportState(transportState);
+                    const std::string state = ToStd(transportState);
+                    if (state == "Playing") {
+                        LOG_INFO("controller: Receiver TransportState = \"%s\"", state.c_str());
+                    } else {
+                        LOG_WARN("controller: Receiver TransportState = \"%s\"", state.c_str());
+                    }
+                    TUint current = 0;
+                    aDev.iProduct->SyncSourceIndex(current);
+                    if (srcIdx < 0 || current != static_cast<TUint>(srcIdx)) {
+                        LOG_WARN("controller: Product source is %u, expected Receiver %d",
+                                 current, srcIdx);
+                    }
+                } catch (Exception& e) {
+                    LOG_WARN("controller: post-Play status check failed: %s", e.Message());
+                }
             }
         } else if (aDev.iReceiver == nullptr) {
             LOG_INFO("controller: no receiver proxy (test sink?)");
