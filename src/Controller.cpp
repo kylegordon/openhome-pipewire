@@ -61,22 +61,14 @@ int FindReceiverSourceIndex(CpProxyAvOpenhomeOrgProduct1& aProduct)
 {
     TUint count = 0;
     aProduct.SyncSourceCount(count);
+    std::vector<std::pair<std::string, std::string>> sources;
     for (TUint i = 0; i < count; i++) {
         Brh systemName, type, name;
-        TBool visible = false;
+        TBool visible = false; // unused; see SelectReceiverIndex
         aProduct.SyncSource(i, systemName, type, name, visible);
-        if (!visible) {
-            continue;
-        }
-        std::string t = ToStd(type);
-        std::string n = ToStd(name);
-        for (auto& c : t) c = std::tolower(static_cast<unsigned char>(c));
-        for (auto& c : n) c = std::tolower(static_cast<unsigned char>(c));
-        if (t == "receiver" || n.find("songcast") != std::string::npos) {
-            return static_cast<int>(i);
-        }
+        sources.emplace_back(ToStd(type), ToStd(name));
     }
-    return -1;
+    return SelectReceiverIndex(sources);
 }
 } // namespace
 
@@ -420,6 +412,8 @@ void Controller::ApplyActive(Device& aDev, bool aActive)
             const std::string uri = aDev.iSender->SenderUri();
             const std::string meta = aDev.iSender->SenderMetadata();
             LOG_INFO("controller: SetSender uri=\"%s\"", uri.c_str());
+            // A failed source switch doesn't block Play: some firmware
+            // switches to the Receiver source on Play by itself.
             try {
                 int srcIdx = FindReceiverSourceIndex(*aDev.iProduct);
                 if (srcIdx >= 0) {
@@ -428,6 +422,10 @@ void Controller::ApplyActive(Device& aDev, bool aActive)
                 } else {
                     LOG_WARN("controller: no Receiver source found on device");
                 }
+            } catch (Exception& e) {
+                LOG_WARN("controller: source switch failed: %s", e.Message());
+            }
+            try {
                 aDev.iReceiver->SyncStop();
                 aDev.iReceiver->SyncSetSender(Brn(uri.c_str()), Brn(meta.c_str()));
                 aDev.iReceiver->SyncPlay();
