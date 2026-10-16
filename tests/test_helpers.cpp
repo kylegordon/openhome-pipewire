@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 // ---- NodeName tests ----
 
@@ -83,6 +85,63 @@ void test_dotted_quad_192_168_1_100()
     ASSERT_EQ(DottedQuad(addr), std::string("192.168.1.100"));
 }
 
+// ---- SelectReceiverIndex tests ----
+
+using SourceList = std::vector<std::pair<std::string, std::string>>;
+
+// Product source list from a DSM with Songcast hidden in Konfig.
+static const SourceList kStudySources = {
+    {"Playlist", "Playlist"}, {"Radio", "Radio"}, {"UpnpAv", "UPnP AV"},
+    {"Receiver", "Songcast"}, {"AirPlay", "AirPlay"}, {"Analog", "Analog"},
+    {"Digital", "TOSLINK"}, {"Hdmi", "HDMI1"}, {"Hdmi", "HDMI2"},
+    {"Hdmi", "HDMI3"}, {"Hdmi", "HDMI4"}, {"Digital", "ARC"}, {"Usb", "USB"},
+    {"Spotify", "Spotify"}, {"RAAT", "Roon Ready"}, {"Bluetooth", "Bluetooth"},
+    {"Private", "SpeakerTest"}, {"Private", "Mix"},
+};
+
+void test_select_receiver_study_list()
+{
+    ASSERT_EQ(SelectReceiverIndex(kStudySources), 3);
+}
+
+void test_select_receiver_type_case()
+{
+    ASSERT_EQ(SelectReceiverIndex({{"Radio", "Radio"}, {"RECEIVER", "x"}}), 1);
+    ASSERT_EQ(SelectReceiverIndex({{"receiver", "x"}}), 0);
+}
+
+void test_select_receiver_type_exact()
+{
+    ASSERT_EQ(SelectReceiverIndex({{"ReceiverX", "a"}}), -1);
+}
+
+void test_select_receiver_name_fallback()
+{
+    ASSERT_EQ(SelectReceiverIndex({{"Radio", "Radio"}, {"Private", "My SONGCAST"}}), 1);
+}
+
+void test_select_receiver_prefers_type()
+{
+    ASSERT_EQ(SelectReceiverIndex({{"Private", "Songcast Sender"}, {"Receiver", "Songcast"}}), 1);
+}
+
+void test_select_receiver_none()
+{
+    SourceList noReceiver;
+    for (const auto& src : kStudySources) {
+        if (src.first != "Receiver") {
+            noReceiver.push_back(src);
+        }
+    }
+    ASSERT_EQ(SelectReceiverIndex(noReceiver), -1);
+}
+
+void test_select_receiver_empty()
+{
+    ASSERT_EQ(SelectReceiverIndex({}), -1);
+    ASSERT_EQ(SelectReceiverIndex({{"", ""}}), -1);
+}
+
 TEST_MAIN_BEGIN()
     RUN_TEST(test_node_name_alphanumeric);
     RUN_TEST(test_node_name_empty);
@@ -98,4 +157,11 @@ TEST_MAIN_BEGIN()
     RUN_TEST(test_dotted_quad_zero);
     RUN_TEST(test_dotted_quad_broadcast);
     RUN_TEST(test_dotted_quad_192_168_1_100);
+    RUN_TEST(test_select_receiver_study_list);
+    RUN_TEST(test_select_receiver_type_case);
+    RUN_TEST(test_select_receiver_type_exact);
+    RUN_TEST(test_select_receiver_name_fallback);
+    RUN_TEST(test_select_receiver_prefers_type);
+    RUN_TEST(test_select_receiver_none);
+    RUN_TEST(test_select_receiver_empty);
 TEST_MAIN_END()
