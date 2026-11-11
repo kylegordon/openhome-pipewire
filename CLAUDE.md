@@ -92,6 +92,7 @@ src/
   Controller.{h,cpp}    device map, discovery callbacks, activation state machine
   SenderPump.{h,cpp}    ring→sender thread (LE→BE swap + SendAudio)
   Helpers.h             NodeName, Sanitise, DottedQuad
+  VolumeMap.h           Clamp01, LinearToPerceptual, PerceptualToLinear
   ByteSwap.h            endian swap for PCM samples
   Log.h                 LOG_INFO/WARN/ERR macros
   ohnet/
@@ -150,7 +151,7 @@ debian/                 Debian packaging (dh + meson)
 4. Call sync methods from the worker thread (inside `ApplyActive` or similar)
 
 **Adjust the volume mapping**: Edit `LinearToPerceptual()` and `PerceptualToLinear()` in
-`Controller.cpp`. Currently cube-root (perceptual) ↔ cubic (linear). Keep them strict
+`src/VolumeMap.h`. Currently cube-root (perceptual) ↔ cubic (linear). Keep them strict
 inverses of each other.
 
 **Change audio format**: Modify the `spa_audio_info_raw` in `SinkNode::Create()` and

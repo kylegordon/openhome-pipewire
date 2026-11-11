@@ -3,6 +3,7 @@
 #include "Helpers.h"
 #include "Log.h"
 #include "SenderPump.h"
+#include "VolumeMap.h"
 #include "ohnet/OhNetHelpers.h"
 #include "ohnet/OhNetRuntime.h"
 #include "ohnet/SongcastSender.h"
@@ -34,28 +35,6 @@ constexpr uint32_t kBitDepth = 16;
 constexpr uint32_t kSampleBytes = kBitDepth / 8;
 constexpr TUint kDefaultVolumeMax = 80;
 constexpr TUint kDefaultVolume = 30;
-
-float Clamp01(float aValue)
-{
-    if (aValue < 0.0f) return 0.0f;
-    if (aValue > 1.0f) return 1.0f;
-    return aValue;
-}
-
-// PipeWire channelVolumes are linear gain [0,1], while desktop slider
-// percentages are perceived loudness. Use a perceptual curve so ~50% in the
-// shell maps close to ~50% of the OpenHome effective range.
-float LinearToPerceptual(float aLinear)
-{
-    return std::cbrt(Clamp01(aLinear));
-}
-
-// Inverse of the above mapping when reflecting device volume back to PipeWire.
-float PerceptualToLinear(float aPerceptual)
-{
-    const float p = Clamp01(aPerceptual);
-    return p * p * p;
-}
 
 int FindReceiverSourceIndex(CpProxyAvOpenhomeOrgProduct1& aProduct)
 {
