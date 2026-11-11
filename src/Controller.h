@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <condition_variable>
+#include <atomic>
 #include <deque>
 #include <map>
 #include <memory>
@@ -56,9 +57,17 @@ private:
         OpenHome::TUint iVolumeHardMax = 80;
         OpenHome::TUint iVolumeLimit = 80;
         OpenHome::TUint iVolumeMax = 80;
+        // True from an applied activation until the matching deactivation.
+        bool iStreamingToDevice = false;
+        // False while streaming if SetSender/Play failed, so the next
+        // activation tries again.
+        bool iReceiverPlaying = false;
         // Guards every member above once the device is in iDevices. Shutdown()
         // nulls the pointers under it, so holders must re-check them.
         std::mutex iControl;
+        // Set once Added has pushed the device volume to the sink. Read under
+        // Controller::iMutex by the PipeWire volume callback.
+        std::atomic<bool> iRelayVolume{false};
     };
 
     struct WorkItem {
@@ -86,7 +95,7 @@ private:
     void OnVolumePropertyChanged();
     void OnSubnetChanged(TIpAddress aNewAdapter);
     void SyncDeviceVolumeState(Device& aDev, const std::string& aUdn);
-    void ApplyActive(Device& aDev, bool aActive);
+    void ApplyActive(Device& aDev, const std::string& aUdn, bool aActive);
     void WorkerLoop();
 
     OhNetRuntime& iOhNet;
