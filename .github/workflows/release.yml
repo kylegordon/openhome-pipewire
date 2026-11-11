@@ -36,6 +36,12 @@ jobs:
         run: |
           sed -i "s/version : '${{ steps.current_version.outputs.current }}'/version : '${{ steps.next_version.outputs.next }}'/" meson.build
 
+      # Keep the package version in step, so non-release .deb builds match.
+      - name: Update version in debian/changelog
+        run: |
+          sed -i -E "1 s/^(openhome-pipewire) \([^)]*\)/\1 (${{ steps.next_version.outputs.next }})/" debian/changelog
+          grep -qF "openhome-pipewire (${{ steps.next_version.outputs.next }})" debian/changelog
+
       - name: Create release PR
         uses: peter-evans/create-pull-request@v8
         with:

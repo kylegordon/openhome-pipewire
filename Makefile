@@ -6,7 +6,9 @@
 #   make build     configure + compile the daemon (meson/ninja) in the container
 #   make deb       build the Debian package -> ./dist/
 #   make shell     interactive shell in the build container
+#   make test      run the unit tests
 #   make clean     remove build output
+#   make distclean also remove the OpenHome submodule build output
 
 CODENAME   ?= trixie
 IMAGE      ?= openhome-pipewire-dev-$(CODENAME)
@@ -29,7 +31,7 @@ openhome: image
 	$(DOCKER_RUN) bash scripts/build-openhome.sh
 
 build: openhome
-	$(DOCKER_RUN) bash -c 'meson setup build --reconfigure 2>/dev/null || meson setup build; ninja -C build'
+	$(DOCKER_RUN) bash -c '{ [ -f build/build.ninja ] || meson setup build; } && ninja -C build'
 
 test: build
 	$(DOCKER_RUN) meson test -C build --print-errorlogs
