@@ -13,6 +13,7 @@
 
 struct pw_stream;
 struct spa_hook;
+struct spa_source;
 
 class PipeWireRuntime;
 
@@ -38,8 +39,7 @@ public:
     AudioRing& Ring() { return iRing; }
 
     // Invoked when the sink starts/stops being actively streamed, i.e. when
-    // the user routes audio to it. Activation fires on the RT data thread
-    // (from Process); deactivation on the PipeWire loop thread.
+    // the user routes audio to it. Both fire on the PipeWire loop thread.
     void SetActiveCallback(std::function<void(bool)> aCb) { iActiveCb = std::move(aCb); }
 
     // Invoked (on the PipeWire loop thread) when PipeWire changes volume and/or
@@ -58,6 +58,7 @@ public:
     // Called from the file-local pw_stream_events trampolines.
     void Process();
     void StateChanged(int aState, const char* aError);
+    void ActiveEvent();
     void ParamChanged(uint32_t aId, const struct spa_pod* aParam);
 
 private:
@@ -67,6 +68,7 @@ private:
 
     pw_stream* iStream = nullptr;
     spa_hook* iListener = nullptr;
+    spa_source* iActiveEvent = nullptr; // signalled by Process, handled on the loop thread
     AudioRing iRing;
     std::function<void(bool)> iActiveCb;
     std::function<void(bool, float, bool, bool)> iVolumeCb;

@@ -129,10 +129,10 @@ debian/                 Debian packaging (dh + meson)
 - WirePlumber briefly routes audio to new sinks on creation — activation is debounced
   (600 ms, in `Controller::WorkerLoop`) and gated on non-silent audio to prevent false
   triggers.
-- Known gaps against the rules above (not yet fixed): `Controller::Added`/`Removed` run
-  on the ohNet device-list thread and do blocking UPnP calls and PipeWire work there;
-  `SinkNode::Process` calls the active callback (`Controller::OnActive`, which locks,
-  allocates and logs) on the RT thread, once per activation.
+- Known gap against the rules above (not yet fixed): `Controller::Added`/`Removed` run
+  on the ohNet device-list thread and do blocking UPnP calls and PipeWire work there.
+- `SinkNode::Process` reports the first audio by signalling a loop event
+  (`pw_loop_signal_event`); the active callback then runs on the PipeWire loop thread.
 - `SinkNode::SetVolumeProps()` writes device volume/mute back to PipeWire and sets an
   echo-suppression flag so the resulting `ParamChanged` callback is ignored. Without
   this, every device→PW volume write triggers another PW→device round-trip.
