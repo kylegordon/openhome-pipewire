@@ -57,15 +57,23 @@ int main(int argc, char** argv)
     signal(SIGTERM, HandleSignal);
     LOG_INFO("running (Ctrl-C to stop, twice to force)");
 
-    while (g_signal_count.load() == 0) {
+    while (g_signal_count.load() == 0 && !pipewire.Disconnected()) {
         timespec ts{0, 200 * 1000 * 1000};
         nanosleep(&ts, nullptr);
     }
 
+    // Exit non-zero on a lost PipeWire connection so the systemd unit
+    // (Restart=on-failure) brings the daemon back once PipeWire returns.
+    // A stop request wins: PipeWire often goes away in the same instant at
+    // logout, and that is not a failure.
+    const bool lostPipeWire = g_signal_count.load() == 0 && pipewire.Disconnected();
+    if (lostPipeWire) {
+        LOG_ERR("lost the PipeWire connection; exiting so the service can restart");
+    }
     LOG_INFO("shutting down");
     controller.Stop();
     ohnet.Stop();
     pipewire.Stop();
     pw_deinit();
-    return 0;
+    return lostPipeWire ? 1 : 0;
 }
