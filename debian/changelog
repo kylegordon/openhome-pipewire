@@ -1,4 +1,4 @@
-openhome-pipewire (0.2.0) unstable; urgency=medium
+openhome-pipewire (0.2.2) unstable; urgency=medium
 
   * Keep sender interface rebinding on the controller worker queue so ohNet
     subnet-change callbacks do not perform control-plane work directly.
@@ -20,7 +20,7 @@ openhome-pipewire (0.2.0) unstable; urgency=medium
   * Ignore unchanged fields in PipeWire Props updates (volume-only or
     mute-only) so mute updates no longer overwrite volume and vice versa.
 
- -- Kyle Gordon <kyle.gordon@linn.co.uk>  Wed, 25 Jun 2026 00:00:00 +0000
+ -- Kyle Gordon <kyle.gordon@linn.co.uk>  Thu, 25 Jun 2026 00:00:00 +0000
 
 openhome-pipewire (0.1.0) unstable; urgency=medium
 

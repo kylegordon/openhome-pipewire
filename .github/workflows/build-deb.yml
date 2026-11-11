@@ -50,7 +50,7 @@ jobs:
           docker run --rm --platform linux/${{ matrix.arch }} \
             -v "$PWD":/work -w /work \
             openhome-pipewire-dev \
-            bash -c 'meson setup build --reconfigure 2>/dev/null || meson setup build; ninja -C build; meson test -C build --print-errorlogs'
+            bash -c 'meson setup build && ninja -C build && meson test -C build --print-errorlogs'
 
       - name: Build .deb
         run: |
