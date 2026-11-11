@@ -308,7 +308,13 @@ void Controller::OnVolumeChanged(const std::string& aUdn, bool aHasVolume, float
         // reports is the sink's own starting or restored volume. Relaying
         // that could set the device to full volume.
         auto it = iDevices.find(aUdn);
-        if (it == iDevices.end() || !it->second->iRelayVolume.load()) {
+        if (it == iDevices.end()) {
+            return;
+        }
+        if (!it->second->iRelayVolume.load()) {
+            // The sink asks the session manager not to restore props, so
+            // this is not expected; it usually means the request was ignored.
+            LOG_WARN("controller: ignored PipeWire volume for %s before device sync", aUdn.c_str());
             return;
         }
         if (aHasVolume) {
