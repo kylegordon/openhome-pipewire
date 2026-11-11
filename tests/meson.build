@@ -30,3 +30,9 @@ test_adapter_select = executable('test_adapter_select',
   include_directories : test_inc,
 )
 test('adapter_select', test_adapter_select)
+
+test_sink_volume_state = executable('test_sink_volume_state',
+  'test_sink_volume_state.cpp',
+  include_directories : test_inc,
+)
+test('sink_volume_state', test_sink_volume_state)

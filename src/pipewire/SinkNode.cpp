@@ -12,6 +12,7 @@
 #include <spa/utils/type.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include <utility>
@@ -26,6 +27,12 @@ void TrampolineStateChanged(void* aData, pw_stream_state /*aOld*/,
                             pw_stream_state aState, const char* aError)
 {
     static_cast<SinkNode*>(aData)->StateChanged(static_cast<int>(aState), aError);
+}
+
+// Loop thread: the data thread saw the first audio.
+void TrampolineActiveEvent(void* aData, uint64_t /*aCount*/)
+{
+    static_cast<SinkNode*>(aData)->ActiveEvent();
 }
 
 void TrampolineParamChanged(void* aData, uint32_t aId, const struct spa_pod* aParam)
@@ -63,11 +70,22 @@ bool SinkNode::Create()
         PW_KEY_MEDIA_ROLE, "Music",
         PW_KEY_PRIORITY_SESSION, "0",
         PW_KEY_PRIORITY_DRIVER, "0",
+        // The device owns the volume. Without this WirePlumber restores its
+        // stored volume and mute onto the new sink a few milliseconds after
+        // it appears, and that would be relayed to the device as a user change.
+        "state.restore-props", "false",
         nullptr);
 
     iStream = pw_stream_new(iRt.Core(), iName.c_str(), props);
     if (iStream == nullptr) {
         LOG_ERR("sink %s: pw_stream_new failed", iName.c_str());
+        return false;
+    }
+    iActiveEvent = pw_loop_add_event(iRt.Loop(), TrampolineActiveEvent, this);
+    if (iActiveEvent == nullptr) {
+        LOG_ERR("sink %s: pw_loop_add_event failed", iName.c_str());
+        pw_stream_destroy(iStream);
+        iStream = nullptr;
         return false;
     }
 
@@ -97,6 +115,8 @@ bool SinkNode::Create()
         LOG_ERR("sink %s: pw_stream_connect failed: %s", iName.c_str(), spa_strerror(res));
         pw_stream_destroy(iStream);
         iStream = nullptr;
+        pw_loop_destroy_source(iRt.Loop(), iActiveEvent);
+        iActiveEvent = nullptr;
         delete iListener;
         iListener = nullptr;
         return false;
@@ -113,8 +133,11 @@ void SinkNode::Destroy()
     }
     {
         PipeWireRuntime::Locked locked(iRt);
+        // The stream first: that stops Process, which signals the event.
         pw_stream_destroy(iStream);
         iStream = nullptr;
+        pw_loop_destroy_source(iRt.Loop(), iActiveEvent);
+        iActiveEvent = nullptr;
     }
     delete iListener;
     iListener = nullptr;
@@ -136,6 +159,22 @@ void SinkNode::StateChanged(int aState, const char* aError)
     }
 }
 
+void SinkNode::ActiveEvent()
+{
+    if (!iStreaming) {
+        // The stream stopped before this ran. If Process set iActive after
+        // StateChanged had looked at it, nothing else would clear it, and
+        // what Process buffered meanwhile has to be discarded.
+        if (iActive.exchange(false) && iActiveCb) {
+            iActiveCb(false);
+        }
+        return;
+    }
+    if (iActive && iActiveCb) {
+        iActiveCb(true);
+    }
+}
+
 void SinkNode::Process()
 {
     pw_buffer* b = pw_stream_dequeue_buffer(iStream);
@@ -148,36 +187,55 @@ void SinkNode::Process()
         const uint32_t offset = d.chunk->offset;
         if (size > 0) {
             const uint8_t* ptr = static_cast<const uint8_t*>(d.data) + offset;
-            iRing.Write(ptr, size);
             iFrames.fetch_add(size, std::memory_order_relaxed);
             if (!iActive && iStreaming) {
                 // Only activate on non-silent audio — pavucontrol monitors
                 // cause streaming with all-zero buffers.
+                // The whole buffer is checked: one that starts silent and
+                // carries the first note later would otherwise be thrown away.
                 bool silent = true;
-                const uint32_t check = size < 64 ? size : 64;
-                for (uint32_t i = 0; i < check; ++i) {
+                for (uint32_t i = 0; i < size; ++i) {
                     if (ptr[i] != 0) { silent = false; break; }
                 }
                 if (!silent) {
                     iActive = true;
-                    if (iActiveCb) {
-                        iActiveCb(true);
+                    // The callback locks, allocates and logs, so it runs on
+                    // the loop thread; this only writes to an eventfd.
+                    if (pw_loop_signal_event(iRt.Loop(), iActiveEvent) < 0) {
+                        iActive = false; // try again on the next buffer
                     }
                 }
+            }
+            // Only audio from the activating buffer onwards is kept. What
+            // came before would be sent late, when the pump next starts.
+            if (iActive) {
+                iRing.Write(ptr, size);
             }
         }
     }
     pw_stream_queue_buffer(iStream, b);
 }
 
+static int64_t NowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// channelVolumes is what the desktop slider shows. softVolumes is the gain
+// PipeWire applies to the PCM when it is present, and stays at unity: the
+// device does the attenuating. softMute keeps a muted sink silent.
 static const spa_pod* BuildVolumeProps(spa_pod_builder* aBuilder, float aVolume, bool aMute)
 {
     const float vols[2] = {aVolume, aVolume};
+    const float unity[2] = {1.0f, 1.0f};
     return static_cast<const spa_pod*>(
         spa_pod_builder_add_object(aBuilder,
             SPA_TYPE_OBJECT_Props, SPA_PARAM_Props,
             SPA_PROP_channelVolumes, SPA_POD_Array(sizeof(float), SPA_TYPE_Float, 2, vols),
-            SPA_PROP_mute,          SPA_POD_Bool(aMute)));
+            SPA_PROP_softVolumes,    SPA_POD_Array(sizeof(float), SPA_TYPE_Float, 2, unity),
+            SPA_PROP_mute,           SPA_POD_Bool(aMute),
+            SPA_PROP_softMute,       SPA_POD_Bool(aMute)));
 }
 
 void SinkNode::ParamChanged(uint32_t aId, const spa_pod* aParam)
@@ -193,6 +251,7 @@ void SinkNode::ParamChanged(uint32_t aId, const spa_pod* aParam)
     bool mute = false;
     bool gotVol = false;
     bool gotMute = false;
+    bool ownWrite = false;
 
     const struct spa_pod_prop* prop;
     SPA_POD_OBJECT_FOREACH(reinterpret_cast<const struct spa_pod_object*>(aParam), prop) {
@@ -203,12 +262,16 @@ void SinkNode::ParamChanged(uint32_t aId, const spa_pod* aParam)
                 static_cast<uint32_t>(sizeof(vols) / sizeof(vols[0])));
             if (n > 0) {
                 float maxVol = 0.0f;
+                bool finite = true;
                 for (uint32_t i = 0; i < n; ++i) {
+                    finite = finite && std::isfinite(vols[i]);
                     maxVol = std::max(maxVol, vols[i]);
                 }
                 vol = maxVol;
-                gotVol = true;
+                gotVol = finite;
             }
+        } else if (prop->key == SPA_PROP_softVolumes) {
+            ownWrite = true; // only this sink writes softVolumes
         } else if (prop->key == SPA_PROP_mute) {
             bool m = false;
             if (spa_pod_get_bool(&prop->value, &m) == 0) {
@@ -222,52 +285,49 @@ void SinkNode::ParamChanged(uint32_t aId, const spa_pod* aParam)
         return;
     }
 
-    // Consume matching echoes from internal pw_stream_set_param() calls.
-    if (iSuppressVolumeEcho && gotVol && std::fabs(vol - iExpectedVolumeEcho) < 0.01f) {
-        iSuppressVolumeEcho = false;
-        gotVol = false;
-    }
-    if (iSuppressMuteEcho && gotMute && mute == iExpectedMuteEcho) {
-        iSuppressMuteEcho = false;
-        gotMute = false;
-    }
-
-    if (!gotVol && !gotMute) {
+    if (!iVolumeState.Known()) {
+        if (iVolumeCb && !iLoggedEarlyReport) {
+            iLoggedEarlyReport = true;
+            LOG_INFO("sink %s: ignoring volume reports until the device level is known",
+                     iName.c_str());
+        }
         return;
     }
 
-    // User-driven change: relay to device via callback.
-    if (iVolumeCb) {
-        iVolumeCb(gotVol, vol, gotMute, mute);
+    const SinkVolumeState::Action action = iVolumeState.Reported(gotVol, vol, gotMute, mute, ownWrite, NowMs());
+    if (action.rewrite && !action.relayVolume && !action.relayMute) {
+        LOG_INFO("sink %s: restoring the device level after an outside volume write", iName.c_str());
     }
-
-    // Reset channelVolumes to unity so the PCM data arriving in Process() is
-    // always at full amplitude.  Mark the reset so the resulting echo is
-    // swallowed above.
-    if (gotVol && iStream != nullptr) {
-        iSuppressVolumeEcho = true;
-        iExpectedVolumeEcho = 1.0f;
-        iSuppressMuteEcho = true;
-        iExpectedMuteEcho = mute;
-        uint8_t buf[256];
-        spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
-        const spa_pod* p = BuildVolumeProps(&b, 1.0f, mute);
-        pw_stream_set_param(iStream, SPA_PARAM_Props, p);
+    if ((action.relayVolume || action.relayMute) && iVolumeCb) {
+        iVolumeCb(action.relayVolume, vol, action.relayMute, mute);
+    }
+    if (action.rewrite) {
+        WriteVolumeProps();
     }
 }
 
 void SinkNode::SetVolumeProps(float aVolume, bool aMute)
 {
+    // Caller already holds the PipeWire thread-loop lock.
     if (iStream == nullptr) {
         return;
     }
-    // Caller already holds the PipeWire thread-loop lock.
-    iSuppressVolumeEcho = true;
-    iExpectedVolumeEcho = aVolume;
-    iSuppressMuteEcho = true;
-    iExpectedMuteEcho = aMute;
+    iVolumeState.Written(aVolume, aMute, NowMs());
+    WriteVolumeProps();
+}
+
+void SinkNode::WriteVolumeProps()
+{
+    if (iStream == nullptr) {
+        return;
+    }
     uint8_t buf[256];
     spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
-    const spa_pod* p = BuildVolumeProps(&b, aVolume, aMute);
-    pw_stream_set_param(iStream, SPA_PARAM_Props, p);
+    const spa_pod* p = BuildVolumeProps(&b, iVolumeState.Volume(), iVolumeState.Mute());
+    const int res = pw_stream_set_param(iStream, SPA_PARAM_Props, p);
+    if (res < 0) {
+        // PipeWire may now be scaling the PCM; the next report retries.
+        LOG_WARN("sink %s: setting volume props failed: %s", iName.c_str(), spa_strerror(res));
+        iVolumeState.WriteFailed();
+    }
 }
