@@ -146,6 +146,29 @@ void test_size()
     ASSERT_EQ(ring2.Size(), 1u << 18);
 }
 
+// spa_ringbuffer indices are free-running uint32 counters. Push more than
+// 2^32 bytes through so both indices wrap, and check data and fill level
+// stay correct across the wrap.
+void test_index_wraps_past_32_bits()
+{
+    const uint32_t ringSize = 1u << 16;
+    const uint32_t chunk = 1u << 15;
+    AudioRing ring(ringSize);
+    std::vector<uint8_t> src(chunk);
+    std::vector<uint8_t> dst(chunk);
+    std::iota(src.begin(), src.end(), 0);
+
+    const uint64_t cycles = (1ull << 32) / chunk + 8;
+    for (uint64_t i = 0; i < cycles; ++i) {
+        memcpy(src.data(), &i, sizeof(i)); // stamp each chunk
+        ASSERT_EQ(ring.Write(src.data(), chunk), chunk);
+        ASSERT_EQ(ring.Available(), chunk);
+        ASSERT_EQ(ring.Read(dst.data(), chunk), chunk);
+        ASSERT_MEM_EQ(src.data(), dst.data(), chunk);
+        ASSERT_EQ(ring.Available(), 0u);
+    }
+}
+
 TEST_MAIN_BEGIN()
     RUN_TEST(test_empty_read);
     RUN_TEST(test_write_read_roundtrip);
@@ -156,4 +179,5 @@ TEST_MAIN_BEGIN()
     RUN_TEST(test_fill_drain_cycles);
     RUN_TEST(test_many_small_writes);
     RUN_TEST(test_size);
+    RUN_TEST(test_index_wraps_past_32_bits);
 TEST_MAIN_END()
