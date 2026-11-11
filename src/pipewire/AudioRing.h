@@ -59,6 +59,18 @@ public:
         return avail > 0 ? static_cast<uint32_t>(avail) : 0;
     }
 
+    // Consumer: discard everything buffered; returns the bytes discarded.
+    uint32_t Drop()
+    {
+        uint32_t index;
+        int32_t avail = spa_ringbuffer_get_read_index(&iRb, &index);
+        if (avail <= 0) {
+            return 0;
+        }
+        spa_ringbuffer_read_update(&iRb, index + static_cast<uint32_t>(avail));
+        return static_cast<uint32_t>(avail);
+    }
+
     void Reset() { spa_ringbuffer_init(&iRb); }
 
 private:

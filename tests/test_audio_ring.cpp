@@ -101,6 +101,45 @@ void test_reset()
     ASSERT_EQ(ring.Read(dst, sizeof(dst)), 0u);
 }
 
+// Drop is how audio buffered for a stream that never started is discarded.
+void test_drop_discards_buffered_data()
+{
+    AudioRing ring(64);
+    uint8_t data[40];
+    for (int i = 0; i < 40; ++i) data[i] = static_cast<uint8_t>(i);
+    ASSERT_EQ(ring.Write(data, 40), 40u);
+    ASSERT_EQ(ring.Drop(), 40u);
+    ASSERT_EQ(ring.Available(), 0u);
+    ASSERT_EQ(ring.Drop(), 0u);
+
+    // The ring is fully usable afterwards, across the wrap point.
+    uint8_t fresh[50];
+    for (int i = 0; i < 50; ++i) fresh[i] = static_cast<uint8_t>(100 + i);
+    ASSERT_EQ(ring.Write(fresh, 50), 50u);
+    uint8_t out[50] = {};
+    ASSERT_EQ(ring.Read(out, 50), 50u);
+    ASSERT_MEM_EQ(out, fresh, 50);
+}
+
+void test_drop_after_partial_read_and_on_a_full_ring()
+{
+    AudioRing ring(64);
+    uint8_t data[64];
+    for (int i = 0; i < 64; ++i) data[i] = static_cast<uint8_t>(i);
+    uint8_t out[64] = {};
+
+    ASSERT_EQ(ring.Write(data, 40), 40u);
+    ASSERT_EQ(ring.Read(out, 10), 10u);
+    ASSERT_EQ(ring.Drop(), 30u);
+
+    ASSERT_EQ(ring.Write(data, 64), 64u);
+    ASSERT_EQ(ring.Write(data, 1), 0u);
+    ASSERT_EQ(ring.Drop(), 64u);
+    ASSERT_EQ(ring.Write(data, 64), 64u);
+    ASSERT_EQ(ring.Read(out, 64), 64u);
+    ASSERT_MEM_EQ(out, data, 64);
+}
+
 void test_fill_drain_cycles()
 {
     AudioRing ring(128);
@@ -176,6 +215,8 @@ TEST_MAIN_BEGIN()
     RUN_TEST(test_overflow_drops);
     RUN_TEST(test_wrap_around);
     RUN_TEST(test_reset);
+    RUN_TEST(test_drop_discards_buffered_data);
+    RUN_TEST(test_drop_after_partial_read_and_on_a_full_ring);
     RUN_TEST(test_fill_drain_cycles);
     RUN_TEST(test_many_small_writes);
     RUN_TEST(test_size);

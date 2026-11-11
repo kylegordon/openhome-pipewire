@@ -425,6 +425,21 @@ void Controller::OnSubnetChanged(TIpAddress aNewAdapter)
     iWorkCv.notify_one();
 }
 
+// Audio the sink buffered for a stream that is not being sent would otherwise
+// be the first thing the device hears next time. Caller holds iControl; the
+// pump is the ring's only other reader and is stopped whenever the device is
+// not streaming. If the sink is active again already, what is in the ring is
+// the start of the next stream and is kept.
+void Controller::DropUnsentAudio(Device& aDev, const std::string& aUdn)
+{
+    if (!aDev.iStreamingToDevice && aDev.iSink != nullptr && !aDev.iSink->IsActive()) {
+        const uint32_t dropped = aDev.iSink->Ring().Drop();
+        if (dropped > 0) {
+            LOG_INFO("controller: %s discarded %u bytes of unsent audio", aUdn.c_str(), dropped);
+        }
+    }
+}
+
 void Controller::ApplyActive(Device& aDev, const std::string& aUdn, bool aActive)
 {
     std::lock_guard<std::mutex> lock(aDev.iControl);
@@ -433,6 +448,7 @@ void Controller::ApplyActive(Device& aDev, const std::string& aUdn, bool aActive
     }
     if (aActive && !aDev.iSink->IsActive()) {
         LOG_INFO("controller: debounce: sink no longer active, skipping activation");
+        DropUnsentAudio(aDev, aUdn);
         return;
     }
     // Queued items for a device replace each other, so the one that arrives
@@ -445,6 +461,7 @@ void Controller::ApplyActive(Device& aDev, const std::string& aUdn, bool aActive
     if (alreadyThere) {
         LOG_INFO("controller: %s already %s, nothing to do", aUdn.c_str(),
                  aActive ? "streaming" : "stopped");
+        DropUnsentAudio(aDev, aUdn);
         return;
     }
     aDev.iStreamingToDevice = aActive;
@@ -525,6 +542,7 @@ void Controller::ApplyActive(Device& aDev, const std::string& aUdn, bool aActive
             }
         }
         aDev.iPump->Stop();
+        DropUnsentAudio(aDev, aUdn);
     }
 }
 
