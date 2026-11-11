@@ -74,8 +74,8 @@ bool SinkNode::Create()
     iListener = new spa_hook{};
     pw_stream_add_listener(iStream, iListener, &kStreamEvents, this);
 
-    // Advertise a single fixed format for now (S16 / 48 kHz / stereo).
-    // Milestone 4 will offer multiple formats and negotiate.
+    // Advertise a single fixed format (S16 / 48 kHz / stereo); it must match
+    // kRate/kChannels/kBitDepth in Controller.cpp.
     uint8_t buffer[1024];
     spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
     spa_audio_info_raw info = {};

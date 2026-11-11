@@ -13,7 +13,7 @@ Three execution domains:
   lock. The RT `process` callback is driven by the graph clock.
 - **Worker thread** — processes work items from a queue; serialises control-plane calls
   (SetSender/Play/Stop, SetVolume/SetMute) off the RT thread. Work items: `kActivate`,
-  `kDeactivate`, `kSetVolume`, `kSetMute`, `kSyncAllDeviceVolumeState`.
+  `kDeactivate`, `kSetVolume`, `kSetMute`, `kSyncAllDeviceVolumeState`, `kRebindAllSenders`.
 
 **Audio path:** PipeWire RT `process` → writes PCM into a per-sink SPSC ring
 (`spa_ringbuffer`) → a per-sink **SenderPump** thread drains the ring, byte-swaps LE→BE,
@@ -91,14 +91,14 @@ src/
   main.cpp              entry point, signal handling, init order
   Controller.{h,cpp}    device map, discovery callbacks, activation state machine
   SenderPump.{h,cpp}    ring→sender thread (LE→BE swap + SendAudio)
-  Helpers.h             NodeName, Sanitise, DottedQuad
+  Helpers.h             NodeName, Sanitise, SelectReceiverIndex, DottedQuad
   VolumeMap.h           Clamp01, LinearToPerceptual, PerceptualToLinear
   ByteSwap.h            endian swap for PCM samples
   Log.h                 LOG_INFO/WARN/ERR macros
   ohnet/
     OhNetRuntime.{h,cpp}      ohNet Library + Cp/Dv stacks
     SongcastSender.{h,cpp}    DvDevice + OhmSender wrapper
-    OhNetHelpers.h            ToStd(Brx→string) conversion
+    OhNetHelpers.h            ToStd(Brx→string), DottedQuad(TIpAddress)
   pipewire/
     PipeWireRuntime.{h,cpp}   pw_thread_loop + context + core
     SinkNode.{h,cpp}          per-device Audio/Sink stream
@@ -127,7 +127,12 @@ debian/                 Debian packaging (dh + meson)
 - OHZ zone discovery uses multicast (239.255.255.250:51972). TTL must be ≥4 for WiFi
   bridges; TTL=1 gets dropped by many access points.
 - WirePlumber briefly routes audio to new sinks on creation — activation is debounced
-  (2 seconds) and gated on non-silent audio to prevent false triggers.
+  (600 ms, in `Controller::WorkerLoop`) and gated on non-silent audio to prevent false
+  triggers.
+- Known gaps against the rules above (not yet fixed): `Controller::Added`/`Removed` run
+  on the ohNet device-list thread and do blocking UPnP calls and PipeWire work there;
+  `SinkNode::Process` calls the active callback (`Controller::OnActive`, which locks,
+  allocates and logs) on the RT thread, once per activation.
 - `SinkNode::SetVolumeProps()` writes device volume/mute back to PipeWire and sets an
   echo-suppression flag so the resulting `ParamChanged` callback is ignored. Without
   this, every device→PW volume write triggers another PW→device round-trip.
