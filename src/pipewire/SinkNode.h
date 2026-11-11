@@ -10,6 +10,7 @@
 #include <string>
 
 #include "pipewire/AudioRing.h"
+#include "pipewire/SinkVolumeState.h"
 
 struct pw_stream;
 struct spa_hook;
@@ -42,17 +43,16 @@ public:
     // the user routes audio to it. Both fire on the PipeWire loop thread.
     void SetActiveCallback(std::function<void(bool)> aCb) { iActiveCb = std::move(aCb); }
 
-    // Invoked (on the PipeWire loop thread) when PipeWire changes volume and/or
-    // mute state for this sink. aVolume is linear gain in [0, 1].
-    // aHasVolume/aHasMute indicate which fields were present in the update.
-    // Only fired for user-driven changes; programmatic resets via
-    // SetVolumeProps() are suppressed.
+    // Invoked (on the PipeWire loop thread) when the user changes the volume
+    // and/or mute of this sink. aVolume is linear gain in [0, 1].
+    // aHasVolume/aHasMute say which of the two changed. Nothing is fired
+    // before the first SetVolumeProps(); see SinkVolumeState for how echoes
+    // of the sink's own writes are recognised.
     void SetVolumeCallback(std::function<void(bool, float, bool, bool)> aCb) { iVolumeCb = std::move(aCb); }
 
-    // Push a new volume/mute state from the device back into PipeWire so the
-    // desktop slider reflects the device's current level.  Call from outside
-    // the PipeWire loop thread using a PipeWireRuntime::Locked scope.
-    // Suppresses the resulting param_changed callback to avoid a feedback loop.
+    // Push the device's volume/mute into PipeWire so the desktop slider shows
+    // it. The PCM stays at full scale whatever the slider says. Call from
+    // outside the PipeWire loop thread using a PipeWireRuntime::Locked scope.
     void SetVolumeProps(float aVolume, bool aMute);
 
     // Called from the file-local pw_stream_events trampolines.
@@ -62,6 +62,8 @@ public:
     void ParamChanged(uint32_t aId, const struct spa_pod* aParam);
 
 private:
+    void WriteVolumeProps();
+
     PipeWireRuntime& iRt;
     std::string iName;
     std::string iDescription;
@@ -76,11 +78,8 @@ private:
     // iActive is also read by the Controller worker.
     std::atomic<bool> iActive{false};
     std::atomic<bool> iStreaming{false};
-    // Expected echo values for internal pw_stream_set_param() calls. These are
-    // consumed field-by-field as matching param_changed notifications arrive.
-    bool iSuppressVolumeEcho = false;
-    float iExpectedVolumeEcho = 1.0f;
-    bool iSuppressMuteEcho = false;
-    bool iExpectedMuteEcho = false;
+    // Only touched with the PipeWire thread-loop lock held or on its thread.
+    SinkVolumeState iVolumeState;
+    bool iLoggedEarlyReport = false;
     std::atomic<uint64_t> iFrames{0};
 };

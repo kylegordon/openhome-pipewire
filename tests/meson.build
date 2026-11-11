@@ -24,3 +24,9 @@ test_volume_map = executable('test_volume_map',
   include_directories : test_inc,
 )
 test('volume_map', test_volume_map)
+
+test_sink_volume_state = executable('test_sink_volume_state',
+  'test_sink_volume_state.cpp',
+  include_directories : test_inc,
+)
+test('sink_volume_state', test_sink_volume_state)
