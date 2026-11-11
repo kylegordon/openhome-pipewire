@@ -69,10 +69,16 @@ Or run directly from a build:
 ### Network adapter selection
 
 On startup the daemon enumerates all network adapters and automatically picks
-the first **physical, connected** one (Wi-Fi or wired Ethernet).  Virtual
-adapters — loopback, TUN/TAP, WireGuard, Tailscale, IPsec, bridges, and VLAN
-interfaces — are filtered out by checking whether the adapter has a real bus
-device entry under `/sys/class/net/<iface>/device` and an `operstate` of `up`.
+the first **physical, connected** one (Wi-Fi or wired Ethernet): an adapter
+with a real bus device entry under `/sys/class/net/<iface>/device` and its
+link up (`operstate` of `up`, or `unknown` with a carrier).  If there is none, it takes the first bridge, bond or
+VLAN interface that sits on a physical adapter, which covers hosts whose LAN
+address lives on `br0` or `bond0`.  Purely virtual adapters — loopback,
+TUN/TAP, WireGuard, Tailscale, IPsec, container and VM bridges — are never
+picked automatically.
+
+While the daemon runs it stays on the subnet it chose for as long as that
+adapter is usable; it only moves when that adapter loses its address or link.
 
 If you have more than one physical adapter, or need to override the automatic
 selection, set `OHP_SUBNET` to the dotted-quad subnet address (or adapter
@@ -94,8 +100,8 @@ To make it permanent, run `systemctl --user edit openhome-pipewire` and add:
 Environment=OHP_SUBNET=192.168.1.0
 ```
 
-The daemon logs every discovered adapter with its `physical/up` or
-`virtual/down` classification at startup, which is useful for finding the
+The daemon logs every discovered adapter with its `physical/up`,
+`stacked/up` or `virtual/down` classification at startup, which is useful for finding the
 right subnet value.
 
 ### Other environment variables
@@ -108,9 +114,8 @@ right subnet value.
 
 ### Troubleshooting
 
-- **Daemon exits at startup with "no physical, connected network adapter
-  found"**: either no wired or Wi-Fi adapter is up yet, or the host's LAN
-  address is on a bridge, bond or VLAN interface; for the latter set
+- **Daemon exits at startup with "no usable network adapter found"**: no
+  wired or Wi-Fi adapter (or bridge, bond or VLAN on top of one) is up yet. If the LAN address is on some other kind of interface, set
   `OHP_SUBNET`. The unit restarts every 5 seconds until an adapter is usable,
   and also keeps restarting if `OHP_SUBNET` matches no adapter.
 - **No devices appear**: check the adapter the log says it is using is on the

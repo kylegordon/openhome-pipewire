@@ -24,3 +24,9 @@ test_volume_map = executable('test_volume_map',
   include_directories : test_inc,
 )
 test('volume_map', test_volume_map)
+
+test_adapter_select = executable('test_adapter_select',
+  'test_adapter_select.cpp',
+  include_directories : test_inc,
+)
+test('adapter_select', test_adapter_select)
