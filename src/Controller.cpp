@@ -80,7 +80,27 @@ int FindReceiverSourceIndex(CpProxyAvOpenhomeOrgProduct1& aProduct)
 }
 } // namespace
 
-Controller::Device::~Device() = default;
+Controller::Device::~Device()
+{
+    Shutdown();
+}
+
+void Controller::Device::Shutdown()
+{
+    std::lock_guard<std::mutex> lock(iControl);
+    // The pump reads the sink's ring and writes to the sender, so it goes
+    // first; the sender's DvDevice goes last.
+    iPump.reset();
+    iSink.reset();
+    iVolume.reset();
+    iReceiver.reset();
+    iProduct.reset();
+    iSender.reset();
+    if (iDevice != nullptr) {
+        iDevice->RemoveRef();
+        iDevice = nullptr;
+    }
+}
 
 Controller::Controller(OhNetRuntime& aOhNet, PipeWireRuntime& aPipeWire)
     : iOhNet(aOhNet), iPipeWire(aPipeWire)
@@ -121,24 +141,13 @@ void Controller::Stop()
     {
         std::lock_guard<std::mutex> lock(iMutex);
         for (auto& [udn, dev] : iDevices) {
-            dev->iSink->SetActiveCallback(nullptr);
             devs.push_back(dev);
         }
         iDevices.clear();
     }
 
     for (auto& dev : devs) {
-        if (dev->iPump) {
-            dev->iPump->Stop();
-        }
-        dev->iSink.reset();
-        dev->iVolume.reset();
-        dev->iReceiver.reset();
-        dev->iProduct.reset();
-        dev->iSender.reset();
-        if (dev->iDevice != nullptr) {
-            dev->iDevice->RemoveRef();
-        }
+        dev->Shutdown();
     }
 }
 
@@ -154,10 +163,9 @@ void Controller::Added(CpDevice& aDevice)
     }
     LOG_INFO("controller: + device %s (\"%s\")", udn.c_str(), friendly.c_str());
 
-    aDevice.AddRef();
-
     auto dev = std::make_shared<Device>();
-    dev->iDevice = &aDevice;
+    aDevice.AddRef();
+    dev->iDevice = &aDevice; // ~Device releases the ref on every exit path
 
     uint32_t channel;
     {
@@ -165,10 +173,16 @@ void Controller::Added(CpDevice& aDevice)
         channel = ++iNextChannel;
     }
 
-    dev->iSender = std::make_unique<SongcastSender>(iOhNet, Sanitise(udn), friendly, channel);
-    dev->iProduct = std::make_unique<CpProxyAvOpenhomeOrgProduct1>(aDevice);
-    dev->iReceiver = std::make_unique<CpProxyAvOpenhomeOrgReceiver1>(aDevice);
-    dev->iVolume = std::make_unique<CpProxyAvOpenhomeOrgVolume1>(aDevice);
+    // ohNet's device-list thread swallows exceptions without a daemon log.
+    try {
+        dev->iSender = std::make_unique<SongcastSender>(iOhNet, Sanitise(udn), friendly, channel);
+        dev->iProduct = std::make_unique<CpProxyAvOpenhomeOrgProduct1>(aDevice);
+        dev->iReceiver = std::make_unique<CpProxyAvOpenhomeOrgReceiver1>(aDevice);
+        dev->iVolume = std::make_unique<CpProxyAvOpenhomeOrgVolume1>(aDevice);
+    } catch (OpenHome::Exception& e) {
+        LOG_ERR("controller: failed to set up %s: %s", udn.c_str(), e.Message());
+        return;
+    }
     dev->iSink = std::make_unique<SinkNode>(iPipeWire, NodeName(udn), friendly);
     dev->iPump = std::make_unique<SenderPump>(dev->iSink->Ring(), *dev->iSender, kSampleBytes);
 
@@ -179,7 +193,6 @@ void Controller::Added(CpDevice& aDevice)
         });
     if (!dev->iSink->Create()) {
         LOG_ERR("controller: failed to create sink for %s", udn.c_str());
-        aDevice.RemoveRef();
         return;
     }
 
@@ -239,7 +252,9 @@ void Controller::Added(CpDevice& aDevice)
     }
 
     std::lock_guard<std::mutex> lock(iMutex);
-    iDevices.emplace(udn, std::move(dev));
+    if (!iDevices.emplace(udn, dev).second) {
+        LOG_WARN("controller: %s is already known; ignoring duplicate", udn.c_str());
+    }
 }
 
 void Controller::Removed(CpDevice& aDevice)
@@ -257,17 +272,9 @@ void Controller::Removed(CpDevice& aDevice)
         dev = it->second;
         iDevices.erase(it);
     }
-    if (dev->iPump) {
-        dev->iPump->Stop();
-    }
-    dev->iSink.reset();
-    dev->iVolume.reset();
-    dev->iReceiver.reset();
-    dev->iProduct.reset();
-    dev->iSender.reset();
-    if (dev->iDevice != nullptr) {
-        dev->iDevice->RemoveRef();
-    }
+    // Waits for any control call the worker has in flight on this device, so
+    // the sink and sender are gone before ohNet can re-add the same UDN.
+    dev->Shutdown();
 }
 
 void Controller::OnActive(const std::string& aUdn, bool aActive)
@@ -336,6 +343,7 @@ void Controller::OnVolumePropertyChanged()
 
 void Controller::SyncDeviceVolumeState(Device& aDev, const std::string& aUdn)
 {
+    std::lock_guard<std::mutex> lock(aDev.iControl);
     if (aDev.iVolume == nullptr || aDev.iSink == nullptr) {
         return;
     }
@@ -410,6 +418,13 @@ void Controller::OnSubnetChanged(TIpAddress aNewAdapter)
 void Controller::ApplyActive(Device& aDev, bool aActive)
 {
     std::lock_guard<std::mutex> lock(aDev.iControl);
+    if (aDev.iSink == nullptr || aDev.iSender == nullptr || aDev.iPump == nullptr) {
+        return; // removed while the item was queued
+    }
+    if (aActive && !aDev.iSink->IsActive()) {
+        LOG_INFO("controller: debounce: sink no longer active, skipping activation");
+        return;
+    }
     if (aActive) {
         LOG_INFO("controller: sink active -> start streaming");
         aDev.iSender->SetAudioFormat(kRate, kChannels, kBitDepth);
@@ -524,6 +539,7 @@ void Controller::WorkerLoop()
                 }
             }
             for (auto& [udn, dev] : devices) {
+                std::lock_guard<std::mutex> lock(dev->iControl);
                 if (!dev->iSender) {
                     continue;
                 }
@@ -545,6 +561,7 @@ void Controller::WorkerLoop()
                 if (it == iDevices.end()) continue;
                 dev = it->second;
             }
+            std::lock_guard<std::mutex> lock(dev->iControl);
             if (dev->iVolume == nullptr) continue;
             try {
                 if (item.kind == WorkItem::Kind::kSetVolume) {
@@ -593,15 +610,6 @@ void Controller::WorkerLoop()
                     iWorkQueue.push_back(std::move(item));
                     continue;
                 }
-            }
-            std::lock_guard<std::mutex> lock(iMutex);
-            auto it = iDevices.find(item.udn);
-            if (it == iDevices.end()) {
-                continue;
-            }
-            if (!it->second->iSink || !it->second->iSink->IsActive()) {
-                LOG_INFO("controller: debounce: sink no longer active, skipping activation");
-                continue;
             }
         }
 

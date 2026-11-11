@@ -43,6 +43,9 @@ public:
 private:
     struct Device {
         ~Device();
+        // Stops the pump and releases the sink, proxies, sender and CpDevice
+        // ref, in that order. Takes iControl; idempotent.
+        void Shutdown();
         OpenHome::Net::CpDevice* iDevice = nullptr;
         std::unique_ptr<SinkNode> iSink;
         std::unique_ptr<SongcastSender> iSender;
@@ -53,6 +56,8 @@ private:
         OpenHome::TUint iVolumeHardMax = 80;
         OpenHome::TUint iVolumeLimit = 80;
         OpenHome::TUint iVolumeMax = 80;
+        // Guards every member above once the device is in iDevices. Shutdown()
+        // nulls the pointers under it, so holders must re-check them.
         std::mutex iControl;
     };
 
