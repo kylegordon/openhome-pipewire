@@ -29,6 +29,12 @@ void TrampolineStateChanged(void* aData, pw_stream_state /*aOld*/,
     static_cast<SinkNode*>(aData)->StateChanged(static_cast<int>(aState), aError);
 }
 
+// Loop thread: the data thread saw the first audio.
+void TrampolineActiveEvent(void* aData, uint64_t /*aCount*/)
+{
+    static_cast<SinkNode*>(aData)->ActiveEvent();
+}
+
 void TrampolineParamChanged(void* aData, uint32_t aId, const struct spa_pod* aParam)
 {
     static_cast<SinkNode*>(aData)->ParamChanged(aId, aParam);
@@ -75,6 +81,13 @@ bool SinkNode::Create()
         LOG_ERR("sink %s: pw_stream_new failed", iName.c_str());
         return false;
     }
+    iActiveEvent = pw_loop_add_event(iRt.Loop(), TrampolineActiveEvent, this);
+    if (iActiveEvent == nullptr) {
+        LOG_ERR("sink %s: pw_loop_add_event failed", iName.c_str());
+        pw_stream_destroy(iStream);
+        iStream = nullptr;
+        return false;
+    }
 
     iListener = new spa_hook{};
     pw_stream_add_listener(iStream, iListener, &kStreamEvents, this);
@@ -102,6 +115,8 @@ bool SinkNode::Create()
         LOG_ERR("sink %s: pw_stream_connect failed: %s", iName.c_str(), spa_strerror(res));
         pw_stream_destroy(iStream);
         iStream = nullptr;
+        pw_loop_destroy_source(iRt.Loop(), iActiveEvent);
+        iActiveEvent = nullptr;
         delete iListener;
         iListener = nullptr;
         return false;
@@ -118,8 +133,11 @@ void SinkNode::Destroy()
     }
     {
         PipeWireRuntime::Locked locked(iRt);
+        // The stream first: that stops Process, which signals the event.
         pw_stream_destroy(iStream);
         iStream = nullptr;
+        pw_loop_destroy_source(iRt.Loop(), iActiveEvent);
+        iActiveEvent = nullptr;
     }
     delete iListener;
     iListener = nullptr;
@@ -138,6 +156,19 @@ void SinkNode::StateChanged(int aState, const char* aError)
         if (iActiveCb) {
             iActiveCb(false);
         }
+    }
+}
+
+void SinkNode::ActiveEvent()
+{
+    if (!iStreaming) {
+        // The stream stopped before this ran. If Process set iActive after
+        // StateChanged had looked at it, nothing would ever clear it.
+        iActive = false;
+        return;
+    }
+    if (iActive && iActiveCb) {
+        iActiveCb(true);
     }
 }
 
@@ -165,8 +196,10 @@ void SinkNode::Process()
                 }
                 if (!silent) {
                     iActive = true;
-                    if (iActiveCb) {
-                        iActiveCb(true);
+                    // The callback locks, allocates and logs, so it runs on
+                    // the loop thread; this only writes to an eventfd.
+                    if (pw_loop_signal_event(iRt.Loop(), iActiveEvent) < 0) {
+                        iActive = false; // try again on the next buffer
                     }
                 }
             }
