@@ -34,9 +34,15 @@ ohgen_rel = tp / 'ohNetGenerated' / 'Build' / 'Obj' / 'Posix' / 'Release'
 
 # Fail early with a clear message if the OpenHome libs aren't built yet.
 fs = import('fs')
-if not fs.exists(ohnet_rel / 'libohNetCore.a')
-  error('OpenHome libs not built. Run "make openhome" (or scripts/build-openhome.sh) first.')
-endif
+foreach lib : [
+  ohnet_rel / 'libohNetCore.a',
+  ohgen_rel / 'libohNetGeneratedDevices.a',
+  ohgen_rel / 'libohNetGeneratedProxies.a',
+]
+  if not fs.exists(lib)
+    error('OpenHome lib missing: ' + lib + '. Run "make openhome" (or scripts/build-openhome.sh --force) first.')
+  endif
+endforeach
 
 openhome_inc = include_directories(
   'third_party/ohNet/Build/Include',

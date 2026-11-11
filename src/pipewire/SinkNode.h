@@ -70,8 +70,10 @@ private:
     AudioRing iRing;
     std::function<void(bool)> iActiveCb;
     std::function<void(bool, float, bool, bool)> iVolumeCb;
-    bool iActive = false;
-    bool iStreaming = false;
+    // Written on the loop thread (StateChanged) and the data thread (Process);
+    // iActive is also read by the Controller worker.
+    std::atomic<bool> iActive{false};
+    std::atomic<bool> iStreaming{false};
     // Expected echo values for internal pw_stream_set_param() calls. These are
     // consumed field-by-field as matching param_changed notifications arrive.
     bool iSuppressVolumeEcho = false;

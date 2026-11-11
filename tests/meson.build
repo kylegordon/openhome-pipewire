@@ -18,3 +18,9 @@ test_helpers = executable('test_helpers',
   include_directories : test_inc,
 )
 test('helpers', test_helpers)
+
+test_volume_map = executable('test_volume_map',
+  'test_volume_map.cpp',
+  include_directories : test_inc,
+)
+test('volume_map', test_volume_map)

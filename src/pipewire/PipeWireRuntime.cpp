@@ -3,6 +3,21 @@
 #include "Log.h"
 
 #include <pipewire/pipewire.h>
+#include <spa/utils/result.h>
+
+#include <cerrno>
+
+namespace {
+void TrampolineCoreError(void* aData, uint32_t aId, int /*aSeq*/, int aRes, const char* aMessage)
+{
+    static_cast<PipeWireRuntime*>(aData)->CoreError(aId, aRes, aMessage);
+}
+
+const pw_core_events kCoreEvents = {
+    .version = PW_VERSION_CORE_EVENTS,
+    .error = TrampolineCoreError,
+};
+} // namespace
 
 PipeWireRuntime::~PipeWireRuntime()
 {
@@ -31,6 +46,10 @@ bool PipeWireRuntime::Start()
 
     pw_thread_loop_lock(iLoop);
     iCore = pw_context_connect(iContext, nullptr, 0);
+    if (iCore != nullptr) {
+        iCoreListener = new spa_hook{};
+        pw_core_add_listener(iCore, iCoreListener, &kCoreEvents, this);
+    }
     pw_thread_loop_unlock(iLoop);
 
     if (iCore == nullptr) {
@@ -46,10 +65,15 @@ void PipeWireRuntime::Stop()
 {
     if (iLoop != nullptr && iCore != nullptr) {
         pw_thread_loop_lock(iLoop);
+        if (iCoreListener != nullptr) {
+            spa_hook_remove(iCoreListener);
+        }
         pw_core_disconnect(iCore);
         iCore = nullptr;
         pw_thread_loop_unlock(iLoop);
     }
+    delete iCoreListener;
+    iCoreListener = nullptr;
     if (iStarted) {
         pw_thread_loop_stop(iLoop);
         iStarted = false;
@@ -61,6 +85,20 @@ void PipeWireRuntime::Stop()
     if (iLoop != nullptr) {
         pw_thread_loop_destroy(iLoop);
         iLoop = nullptr;
+    }
+}
+
+void PipeWireRuntime::CoreError(uint32_t aId, int aRes, const char* aMessage)
+{
+    const char* msg = aMessage != nullptr ? aMessage : "";
+    if (aId != PW_ID_CORE) {
+        LOG_WARN("pipewire: error on id %u: %s (%d: %s)", aId, msg, aRes, spa_strerror(aRes));
+        return;
+    }
+    LOG_ERR("pipewire: core error: %s (%d: %s)", msg, aRes, spa_strerror(aRes));
+    // The socket to the daemon is gone; nothing on this core works again.
+    if (aRes == -EPIPE || aRes == -ECONNRESET || aRes == -EPROTO) {
+        iDisconnected.store(true);
     }
 }
 
