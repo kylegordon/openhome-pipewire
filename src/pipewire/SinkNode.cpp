@@ -63,6 +63,10 @@ bool SinkNode::Create()
         PW_KEY_MEDIA_ROLE, "Music",
         PW_KEY_PRIORITY_SESSION, "0",
         PW_KEY_PRIORITY_DRIVER, "0",
+        // The device owns the volume. Without this WirePlumber restores its
+        // stored volume and mute onto the new sink a few milliseconds after
+        // it appears, and that would be relayed to the device as a user change.
+        "state.restore-props", "false",
         nullptr);
 
     iStream = pw_stream_new(iRt.Core(), iName.c_str(), props);
