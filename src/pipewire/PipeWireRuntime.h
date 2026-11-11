@@ -3,10 +3,14 @@
 // context and a core. All PipeWire objects (e.g. sink streams) must be created
 // and destroyed while holding this loop's lock; use Lock()/Unlock() for that.
 
+#include <atomic>
+#include <cstdint>
+
 struct pw_thread_loop;
 struct pw_context;
 struct pw_core;
 struct pw_loop;
+struct spa_hook;
 
 class PipeWireRuntime {
 public:
@@ -20,6 +24,11 @@ public:
     // daemon could be reached.
     bool Start();
     void Stop();
+
+    // True once the connection to the PipeWire daemon is lost (it exited or
+    // restarted). The sinks are dead from then on; the caller should exit.
+    bool Disconnected() const { return iDisconnected.load(); }
+    void CoreError(uint32_t aId, int aRes, const char* aMessage);
 
     pw_core* Core() const { return iCore; }
     pw_loop* Loop() const;
@@ -39,5 +48,7 @@ private:
     pw_thread_loop* iLoop = nullptr;
     pw_context* iContext = nullptr;
     pw_core* iCore = nullptr;
+    spa_hook* iCoreListener = nullptr;
+    std::atomic<bool> iDisconnected{false};
     bool iStarted = false;
 };
