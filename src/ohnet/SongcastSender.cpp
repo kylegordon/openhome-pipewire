@@ -28,7 +28,9 @@ SongcastSender::SongcastSender(OhNetRuntime& aOhNet, const std::string& aUdnSuff
     }
 
     const std::string udn = "openhome-pipewire-" + aUdnSuffix;
-    const std::string adapterStr = DottedQuad(aOhNet.Adapter());
+    // Read once: the selection can change on an ohNet thread.
+    const TIpAddress adapter = aOhNet.Adapter();
+    const std::string adapterStr = DottedQuad(adapter);
     LOG_INFO("songcast: creating sender \"%s\" udn=%s adapter=%s channel=%u",
              aName.c_str(), udn.c_str(), adapterStr.c_str(), aChannel);
 
@@ -46,7 +48,7 @@ SongcastSender::SongcastSender(OhNetRuntime& aOhNet, const std::string& aUdnSuff
 
     // Unicast, ttl 4, 100ms latency, enabled (advertises immediately).
     iSender = new OhmSender(aOhNet.Env(), *iDevice, *iDriver,
-                            Brn(aName.c_str()), aChannel, aOhNet.Adapter(),
+                            Brn(aName.c_str()), aChannel, adapter,
                             /*ttl*/ 4, /*latency*/ 100, /*multicast*/ false,
                             /*enabled*/ true, Brx::Empty(), Brx::Empty(),
                             /*preset*/ 0);

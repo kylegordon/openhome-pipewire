@@ -99,6 +99,7 @@ src/
     OhNetRuntime.{h,cpp}      ohNet Library + Cp/Dv stacks
     SongcastSender.{h,cpp}    DvDevice + OhmSender wrapper
     OhNetHelpers.h            ToStd(Brx→string), DottedQuad(TIpAddress)
+    AdapterSelect.h           adapter choice (physical, then bridge/bond/VLAN), no ohNet types
   pipewire/
     PipeWireRuntime.{h,cpp}   pw_thread_loop + context + core
     SinkNode.{h,cpp}          per-device Audio/Sink stream
@@ -153,6 +154,12 @@ debian/                 Debian packaging (dh + meson)
   `Controller::OnSubnetChanged()` rebinds all live `SongcastSender` instances to the
   new adapter via `SetInterface()`. Callbacks arrive on an ohNet thread — dispatch
   through the worker queue.
+- Adapter choice lives in `AdapterSelect.h` (unit tested): `OHP_SUBNET` pin, else stay on
+  the current subnet while it is usable, else first physical adapter, else first
+  bridge/bond/VLAN on a physical one. `OhNetRuntime::Adapter()`/`Subnet()` take a lock
+  because the selection changes on the ohNet notifier thread.
+- `OhNetRuntime` sets ohNet's invocation timeout to 10 s (default 60 s) so one
+  unresponsive receiver cannot hold the single worker thread for a minute.
 
 ## Common tasks
 
