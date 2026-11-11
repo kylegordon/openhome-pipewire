@@ -103,6 +103,7 @@ src/
     PipeWireRuntime.{h,cpp}   pw_thread_loop + context + core
     SinkNode.{h,cpp}          per-device Audio/Sink stream
     AudioRing.h               SPSC ring (spa_ringbuffer)
+    SinkVolumeState.h         slider/mute state: user change vs echo, when to rewrite
 tests/                  unit tests (TestFramework.h)
 third_party/            git submodules: ohNet, ohNetGenerated, ohSongcast
 docker/Dockerfile       build toolchain image
@@ -133,9 +134,15 @@ debian/                 Debian packaging (dh + meson)
   on the ohNet device-list thread and do blocking UPnP calls and PipeWire work there;
   `SinkNode::Process` calls the active callback (`Controller::OnActive`, which locks,
   allocates and logs) on the RT thread, once per activation.
-- `SinkNode::SetVolumeProps()` writes device volume/mute back to PipeWire and sets an
-  echo-suppression flag so the resulting `ParamChanged` callback is ignored. Without
-  this, every device→PW volume write triggers another PW→device round-trip.
+- The device owns the volume. `SinkNode` writes the device level to PipeWire as
+  `channelVolumes` (what the slider shows) with `softVolumes` at unity, so PipeWire
+  never scales the PCM; an outside `channelVolumes` write turns that off, so
+  `ParamChanged` writes the props back after every user change. `SinkVolumeState`
+  (unit-tested) decides what is a user change, what is an echo and when to rewrite.
+  PipeWire 1.4 does not echo the stream's own `pw_stream_set_param`. Reports in the
+  first 500 ms after the device level is first written are never relayed.
+- Sinks set `state.restore-props=false`. Otherwise WirePlumber re-applies a stored
+  volume to a new sink and the daemon would relay it to the device.
 - Receiver source lookup (`SelectReceiverIndex`) ignores the Product `Visible` flag.
   Hiding Songcast in Konfig sets Visible=false, but the source still exists and must
   still be selected. Type `Receiver` wins over a name containing "songcast". A failed
