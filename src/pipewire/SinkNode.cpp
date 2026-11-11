@@ -158,8 +158,11 @@ void SinkNode::ActiveEvent()
 {
     if (!iStreaming) {
         // The stream stopped before this ran. If Process set iActive after
-        // StateChanged had looked at it, nothing would ever clear it.
-        iActive = false;
+        // StateChanged had looked at it, nothing else would clear it, and
+        // what Process buffered meanwhile has to be discarded.
+        if (iActive.exchange(false) && iActiveCb) {
+            iActiveCb(false);
+        }
         return;
     }
     if (iActive && iActiveCb) {
@@ -179,14 +182,14 @@ void SinkNode::Process()
         const uint32_t offset = d.chunk->offset;
         if (size > 0) {
             const uint8_t* ptr = static_cast<const uint8_t*>(d.data) + offset;
-            iRing.Write(ptr, size);
             iFrames.fetch_add(size, std::memory_order_relaxed);
             if (!iActive && iStreaming) {
                 // Only activate on non-silent audio — pavucontrol monitors
                 // cause streaming with all-zero buffers.
+                // The whole buffer is checked: one that starts silent and
+                // carries the first note later would otherwise be thrown away.
                 bool silent = true;
-                const uint32_t check = size < 64 ? size : 64;
-                for (uint32_t i = 0; i < check; ++i) {
+                for (uint32_t i = 0; i < size; ++i) {
                     if (ptr[i] != 0) { silent = false; break; }
                 }
                 if (!silent) {
@@ -197,6 +200,11 @@ void SinkNode::Process()
                         iActive = false; // try again on the next buffer
                     }
                 }
+            }
+            // Only audio from the activating buffer onwards is kept. What
+            // came before would be sent late, when the pump next starts.
+            if (iActive) {
+                iRing.Write(ptr, size);
             }
         }
     }

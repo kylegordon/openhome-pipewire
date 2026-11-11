@@ -96,6 +96,7 @@ private:
     void OnSubnetChanged(TIpAddress aNewAdapter);
     void SyncDeviceVolumeState(Device& aDev, const std::string& aUdn);
     void ApplyActive(Device& aDev, const std::string& aUdn, bool aActive);
+    void DropUnsentAudio(Device& aDev, const std::string& aUdn);
     void WorkerLoop();
 
     OhNetRuntime& iOhNet;
