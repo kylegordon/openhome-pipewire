@@ -142,6 +142,14 @@ void Controller::Added(CpDevice& aDevice)
     }
     LOG_INFO("controller: + device %s (\"%s\")", udn.c_str(), friendly.c_str());
 
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        if (iDevices.count(udn) != 0) {
+            LOG_WARN("controller: %s is already known; ignoring duplicate", udn.c_str());
+            return;
+        }
+    }
+
     auto dev = std::make_shared<Device>();
     aDevice.AddRef();
     dev->iDevice = &aDevice; // ~Device releases the ref on every exit path
@@ -170,13 +178,9 @@ void Controller::Added(CpDevice& aDevice)
         [this, udn](bool hasVol, float v, bool hasMute, bool m) {
             OnVolumeChanged(udn, hasVol, v, hasMute, m);
         });
-    if (!dev->iSink->Create()) {
-        LOG_ERR("controller: failed to create sink for %s", udn.c_str());
-        return;
-    }
-
-    // Prime sink slider from device volume at startup. If querying fails,
-    // default to a safe 30/80 instead of full scale.
+    // Read the device volume before the sink exists: these calls block, and
+    // the worker must not wait on them once the device is in the map. If
+    // querying fails, default to a safe 30/80 instead of full scale.
     TUint currentVol = kDefaultVolume;
     TBool currentMute = false;
     try {
@@ -208,7 +212,25 @@ void Controller::Added(CpDevice& aDevice)
         currentMute = false;
     }
 
-    if (dev->iSink) {
+    // PipeWire can route audio to the sink as soon as it exists, so the worker
+    // has to be able to find the device first. iControl keeps the worker off
+    // it until setup is finished.
+    std::unique_lock<std::mutex> control(dev->iControl);
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        if (!iDevices.emplace(udn, dev).second) {
+            LOG_WARN("controller: %s is already known; ignoring duplicate", udn.c_str());
+            return;
+        }
+    }
+    if (!dev->iSink->Create()) {
+        LOG_ERR("controller: failed to create sink for %s", udn.c_str());
+        std::lock_guard<std::mutex> lock(iMutex);
+        iDevices.erase(udn);
+        return;
+    }
+
+    {
         const float perceptual = static_cast<float>(currentVol) /
                                  static_cast<float>(dev->iVolumeMax);
         LOG_INFO("controller: volume caps for %s -> hard_max=%u soft_limit=%u effective_max=%u start_volume=%u mute=%d",
@@ -229,11 +251,7 @@ void Controller::Added(CpDevice& aDevice)
     } catch (OpenHome::Exception& e) {
         LOG_WARN("controller: volume subscription failed for %s: %s", udn.c_str(), e.Message());
     }
-
-    std::lock_guard<std::mutex> lock(iMutex);
-    if (!iDevices.emplace(udn, dev).second) {
-        LOG_WARN("controller: %s is already known; ignoring duplicate", udn.c_str());
-    }
+    dev->iRelayVolume = true;
 }
 
 void Controller::Removed(CpDevice& aDevice)
@@ -286,6 +304,13 @@ void Controller::OnVolumeChanged(const std::string& aUdn, bool aHasVolume, float
 {
     {
         std::lock_guard<std::mutex> lock(iMutex);
+        // Until Added has pushed the device level to the sink, what PipeWire
+        // reports is the sink's own starting or restored volume. Relaying
+        // that could set the device to full volume.
+        auto it = iDevices.find(aUdn);
+        if (it == iDevices.end() || !it->second->iRelayVolume.load()) {
+            return;
+        }
         if (aHasVolume) {
             WorkItem volItem;
             volItem.udn = aUdn;
@@ -394,7 +419,7 @@ void Controller::OnSubnetChanged(TIpAddress aNewAdapter)
     iWorkCv.notify_one();
 }
 
-void Controller::ApplyActive(Device& aDev, bool aActive)
+void Controller::ApplyActive(Device& aDev, const std::string& aUdn, bool aActive)
 {
     std::lock_guard<std::mutex> lock(aDev.iControl);
     if (aDev.iSink == nullptr || aDev.iSender == nullptr || aDev.iPump == nullptr) {
@@ -404,6 +429,20 @@ void Controller::ApplyActive(Device& aDev, bool aActive)
         LOG_INFO("controller: debounce: sink no longer active, skipping activation");
         return;
     }
+    // Queued items for a device replace each other, so the one that arrives
+    // can ask for the state the device is already in. Re-sending
+    // Stop/SetSender/Play would interrupt playback, and a Stop for a stream
+    // that never started would stop whatever else the device is playing.
+    // An activation whose SetSender/Play failed is retried.
+    const bool alreadyThere = aActive ? (aDev.iStreamingToDevice && aDev.iReceiverPlaying)
+                                      : !aDev.iStreamingToDevice;
+    if (alreadyThere) {
+        LOG_INFO("controller: %s already %s, nothing to do", aUdn.c_str(),
+                 aActive ? "streaming" : "stopped");
+        return;
+    }
+    aDev.iStreamingToDevice = aActive;
+    aDev.iReceiverPlaying = false;
     if (aActive) {
         LOG_INFO("controller: sink active -> start streaming");
         aDev.iSender->SetAudioFormat(kRate, kChannels, kBitDepth);
@@ -440,6 +479,7 @@ void Controller::ApplyActive(Device& aDev, bool aActive)
             } catch (Exception& e) {
                 LOG_ERR("controller: SetSender/Play failed: %s", e.Message());
             }
+            aDev.iReceiverPlaying = playing;
             // Receiver TransportState alone doesn't prove the device is on
             // the Receiver source, so read the Product source back too.
             if (playing) {
@@ -463,8 +503,11 @@ void Controller::ApplyActive(Device& aDev, bool aActive)
                     LOG_WARN("controller: post-Play status check failed: %s", e.Message());
                 }
             }
-        } else if (aDev.iReceiver == nullptr) {
-            LOG_INFO("controller: no receiver proxy (test sink?)");
+        } else {
+            aDev.iReceiverPlaying = true; // nothing to tell
+            if (aDev.iReceiver == nullptr) {
+                LOG_INFO("controller: no receiver proxy (test sink?)");
+            }
         }
     } else {
         LOG_INFO("controller: sink idle -> stop streaming");
@@ -522,6 +565,9 @@ void Controller::WorkerLoop()
                 if (!dev->iSender) {
                     continue;
                 }
+                // The sender URI can change with the adapter, so the next
+                // activation has to send it again.
+                dev->iReceiverPlaying = false;
                 try {
                     dev->iSender->SetInterface(item.adapter);
                 } catch (OpenHome::Exception& e) {
@@ -601,7 +647,7 @@ void Controller::WorkerLoop()
             }
             dev = it->second;
         }
-        ApplyActive(*dev, activating);
+        ApplyActive(*dev, item.udn, activating);
     }
 }
 
@@ -615,11 +661,19 @@ void Controller::CreateTestSink()
 
     const std::string udn = "__test__";
     dev->iSink->SetActiveCallback([this, udn](bool a) { OnActive(udn, a); });
+
+    // In the map before Create, as in Added.
+    std::unique_lock<std::mutex> control(dev->iControl);
+    {
+        std::lock_guard<std::mutex> lock(iMutex);
+        if (!iDevices.emplace(udn, dev).second) {
+            LOG_WARN("controller: test sink already exists");
+            return;
+        }
+    }
     if (!dev->iSink->Create()) {
         LOG_ERR("controller: failed to create test sink");
-        return;
+        std::lock_guard<std::mutex> lock(iMutex);
+        iDevices.erase(udn);
     }
-
-    std::lock_guard<std::mutex> lock(iMutex);
-    iDevices.emplace(udn, std::move(dev));
 }
