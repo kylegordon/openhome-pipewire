@@ -1,7 +1,7 @@
 #pragma once
 // Owns the process-wide PipeWire client connection: a single threaded loop, a
 // context and a core. All PipeWire objects (e.g. sink streams) must be created
-// and destroyed while holding this loop's lock; use Lock()/Unlock() for that.
+// and destroyed while holding this loop's lock; use the Locked RAII helper.
 
 struct pw_thread_loop;
 struct pw_context;

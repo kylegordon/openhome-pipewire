@@ -48,8 +48,8 @@ static bool IsPhysicalAndUp(const char* aName)
     return state == "up";
 }
 
-// Parse a dotted-quad string into a host-byte-order uint32 (same layout as
-// ohNet's TIpAddress / NetworkAdapter::Subnet()).
+// Parse a dotted-quad string into ohNet's TIpAddress layout (first octet in
+// the low byte, as NetworkAdapter::Subnet() returns it).
 static bool ParseDottedQuad(const char* s, TIpAddress& out)
 {
     unsigned a, b, c, d;

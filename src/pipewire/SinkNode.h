@@ -1,10 +1,8 @@
 #pragma once
 // A single virtual PipeWire sink (media.class=Audio/Sink) that represents one
 // discovered OpenHome device. Creating it makes the device appear in the
-// desktop output-device dropdown.
-//
-// Milestone 2: the node is created and accepts audio, but the process callback
-// currently discards it. Milestone 3 forwards the PCM to a Songcast sender.
+// desktop output-device dropdown. The process callback writes the PCM it
+// receives into an AudioRing for the SenderPump to forward over Songcast.
 
 #include <atomic>
 #include <cmath>
@@ -39,8 +37,9 @@ public:
     // PCM captured from the sink is written here for the SenderPump to drain.
     AudioRing& Ring() { return iRing; }
 
-    // Invoked (on the PipeWire loop thread) when the sink starts/stops being
-    // actively streamed, i.e. when the user routes audio to it.
+    // Invoked when the sink starts/stops being actively streamed, i.e. when
+    // the user routes audio to it. Activation fires on the RT data thread
+    // (from Process); deactivation on the PipeWire loop thread.
     void SetActiveCallback(std::function<void(bool)> aCb) { iActiveCb = std::move(aCb); }
 
     // Invoked (on the PipeWire loop thread) when PipeWire changes volume and/or

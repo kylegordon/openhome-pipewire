@@ -25,7 +25,9 @@ The OpenHome dependencies are pinned git submodules under `third_party/`
 ## Building
 
 All building/packaging happens inside a portable Docker image (Debian 13 /
-trixie). The host only needs `docker` + `make`. The produced binary / `.deb`
+trixie by default; `CODENAME=forky make image` targets Debian 14). Older
+releases ship PipeWire < 1.0, which the daemon does not support. The host only
+needs `docker` + `make`. The produced binary / `.deb`
 is meant to be **run on the host** (a PipeWire client needs the host's PipeWire
 socket and LAN multicast).
 
@@ -36,6 +38,7 @@ cd openhome-pipewire
 make image      # build the toolchain image
 make openhome   # build the pinned OpenHome submodules (once)
 make build      # compile the daemon -> build/src/openhome-pipewire
+make test       # run the unit tests
 make deb        # build the Debian package -> dist/
 make shell      # interactive shell in the build container
 ```
@@ -54,6 +57,8 @@ Install the `.deb` and enable the systemd user unit:
 sudo dpkg -i dist/openhome-pipewire_*.deb
 systemctl --user enable --now openhome-pipewire
 ```
+
+Logs go to the user journal: `journalctl --user -u openhome-pipewire -f`.
 
 Or run directly from a build:
 
@@ -77,9 +82,16 @@ address) before starting the daemon:
 # Pin to a specific LAN subnet
 OHP_SUBNET=192.168.1.0 ./build/src/openhome-pipewire
 
-# Or export it for the systemd user unit
+# Or export it for the systemd user unit (lasts until the session ends)
 systemctl --user set-environment OHP_SUBNET=192.168.1.0
 systemctl --user restart openhome-pipewire
+```
+
+To make it permanent, run `systemctl --user edit openhome-pipewire` and add:
+
+```ini
+[Service]
+Environment=OHP_SUBNET=192.168.1.0
 ```
 
 The daemon logs every discovered adapter with its `physical/up` or
@@ -93,6 +105,27 @@ right subnet value.
 | `OHP_SUBNET=x.x.x.x` | Force a specific subnet/adapter (dotted-quad) |
 | `OHP_TEST_SINK=1` | Create a dummy sink without a real device (for testing) |
 | `OHP_DEBUG=1` | Enable verbose ohSongcast internal logging |
+
+### Troubleshooting
+
+- **Daemon exits at startup with "no physical, connected network adapter
+  found"**: either no wired or Wi-Fi adapter is up yet, or the host's LAN
+  address is on a bridge, bond or VLAN interface; for the latter set
+  `OHP_SUBNET`. The unit restarts every 5 seconds until an adapter is usable,
+  and also keeps restarting if `OHP_SUBNET` matches no adapter.
+- **No devices appear**: check the adapter the log says it is using is on the
+  same subnet as the devices, and that a firewall is not blocking SSDP
+  (UDP 1900), the Songcast zone multicast (UDP 239.255.255.250:51972) or the
+  ephemeral TCP/UDP ports ohNet opens for eventing and audio.
+- **Sink selected but silent**: streaming starts only once non-silent audio
+  arrives, and takes a little over half a second to begin. If it stays
+  silent, check the journal for `SetSender/Play failed`, `no Receiver source`
+  or `send failed`.
+
+### Known limitations
+
+- Audio is sent as 16-bit / 48 kHz stereo; PipeWire converts other formats.
+- Songcast is sent unicast with 100 ms latency. IPv4 only.
 
 ## Layout
 
@@ -109,4 +142,6 @@ tests/          unit tests
 
 ## License
 
-BSD-2-Clause (matching the OpenHome libraries it builds on).
+BSD-2-Clause. The OpenHome libraries it builds on carry their own licences:
+ohNet and ohNetGenerated are MIT (OpenHome Ltd), ohSongcast is BSD-2-Clause
+(Linn Products Ltd).

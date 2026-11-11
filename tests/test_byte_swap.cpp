@@ -16,7 +16,7 @@ void test_swap_16bit()
 
 void test_swap_16bit_known_pcm()
 {
-    // S16LE 0x0100 (256) should become S16BE 0x0001
+    // 256 as S16LE is bytes {00, 01}; as S16BE it is {01, 00}
     uint8_t data[] = {0x00, 0x01};
     SwapEndian(data, sizeof(data), 2);
     ASSERT_EQ(data[0], 0x01u);
