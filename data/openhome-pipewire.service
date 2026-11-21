@@ -8,6 +8,9 @@ Wants=pipewire.service
 ExecStart=/usr/bin/openhome-pipewire
 Restart=on-failure
 RestartSec=5
+# Shutdown can block in Controller::Stop (ohNet device-list teardown); don't hold
+# session logout/poweroff for the 90 s default.
+TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target

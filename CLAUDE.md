@@ -133,6 +133,9 @@ debian/                 Debian packaging (dh + meson)
   triggers.
 - Known gap against the rules above (not yet fixed): `Controller::Added`/`Removed` run
   on the ohNet device-list thread and do blocking UPnP calls and PipeWire work there.
+  A stuck callback also blocks `Controller::Stop` (`delete iList` waits for them; the
+  worker join then waits for any in-flight UPnP call), so the systemd unit sets
+  `TimeoutStopSec=10`: a systemd-initiated stop is SIGKILLed after 10 s, not 90 s.
 - `SinkNode::Process` reports the first audio by signalling a loop event
   (`pw_loop_signal_event`); the active callback then runs on the PipeWire loop thread.
 - The device owns the volume. `SinkNode` writes the device level to PipeWire as
