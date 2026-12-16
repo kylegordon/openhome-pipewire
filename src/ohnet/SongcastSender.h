@@ -1,8 +1,6 @@
 #pragma once
-// Wraps an ohSongcast OhmSender (+ its driver + a UPnP Sender DvDevice) for one
-// target device. Publishes a Songcast sender on the network; SenderUri() /
-// SenderMetadata() are what we hand to the target's Receiver service via
-// SetSender(). Audio is pushed in via SendAudio() (from the SenderPump thread).
+// One Songcast sender per target. The Receiver gets the URI and metadata
+// directly via SetSender(), without discovering a UPnP Sender device.
 
 #include <string>
 
@@ -10,7 +8,7 @@
 #include <OpenHome/Buffer.h>
 
 namespace OpenHome {
-namespace Net { class DvDeviceStandard; }
+namespace Net { class DvDevice; }
 namespace Av { class OhmSender; class OhmSenderDriver; }
 }
 
@@ -47,7 +45,7 @@ public:
     std::string SenderMetadata() const;
 
 private:
-    OpenHome::Net::DvDeviceStandard* iDevice = nullptr;
+    OpenHome::Net::DvDevice* iDevice = nullptr;
     OpenHome::Av::OhmSenderDriver* iDriver = nullptr;
     OpenHome::Av::OhmSender* iSender = nullptr;
 };
