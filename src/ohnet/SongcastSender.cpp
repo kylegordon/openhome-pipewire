@@ -34,26 +34,17 @@ SongcastSender::SongcastSender(OhNetRuntime& aOhNet, const std::string& aUdnSuff
     LOG_INFO("songcast: creating sender \"%s\" udn=%s adapter=%s channel=%u",
              aName.c_str(), udn.c_str(), adapterStr.c_str(), aChannel);
 
-    iDevice = new DvDeviceStandard(*aOhNet.Dv(), Brn(udn.c_str()));
-    iDevice->SetAttribute("Upnp.Domain", "av.openhome.org");
-    iDevice->SetAttribute("Upnp.Type", "Sender");
-    iDevice->SetAttribute("Upnp.Version", "1");
-    iDevice->SetAttribute("Upnp.FriendlyName", aName.c_str());
-    iDevice->SetAttribute("Upnp.Manufacturer", "openhome-pipewire");
-    iDevice->SetAttribute("Upnp.ManufacturerUrl", "https://github.com/kylegordon/openhome-pipewire");
-    iDevice->SetAttribute("Upnp.ModelName", "openhome-pipewire");
-    iDevice->SetAttribute("Upnp.ModelNumber", "1");
+    // OhmSender needs a provider host and an OHZ zone UDN. Unlike
+    // DvDeviceStandard, DvDevice has no UPnP protocol to advertise.
+    iDevice = new DvDevice(*aOhNet.Dv(), Brn(udn.c_str()));
 
     iDriver = new OhmSenderDriver(aOhNet.Env());
 
-    // Unicast, ttl 4, 100ms latency, enabled (advertises immediately).
     iSender = new OhmSender(aOhNet.Env(), *iDevice, *iDriver,
                             Brn(aName.c_str()), aChannel, adapter,
                             /*ttl*/ 4, /*latency*/ 100, /*multicast*/ false,
                             /*enabled*/ true, Brx::Empty(), Brx::Empty(),
                             /*preset*/ 0);
-
-    iDevice->SetEnabled();
 
     LOG_INFO("songcast: sender ready udn=%s senderUri=%s",
              udn.c_str(), SenderUri().c_str());
