@@ -1,4 +1,4 @@
-openhome-pipewire (0.2.2) unstable; urgency=medium
+openhome-pipewire (0.2.3) unstable; urgency=medium
 
   * Keep sender interface rebinding on the controller worker queue so ohNet
     subnet-change callbacks do not perform control-plane work directly.
