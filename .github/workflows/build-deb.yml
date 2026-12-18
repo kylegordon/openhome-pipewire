@@ -1,8 +1,12 @@
 name: build-deb
 
 # Builds the Debian package inside the same docker/Dockerfile used for local
-# dev, so CI and local builds are identical. Runs as a gate on PRs/pushes and,
-# on a published release, attaches the .deb assets to that release.
+# dev, so CI and local builds are identical. Runs as a gate on PRs/pushes and
+# attaches the .deb assets to a release.
+#
+# release.yml calls this workflow (workflow_call) after it creates a release:
+# a release created with GITHUB_TOKEN does not fire the `release` event, so
+# that trigger only covers releases published by hand.
 
 on:
   push:
@@ -10,6 +14,16 @@ on:
   pull_request:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Tag of an existing release to attach the .deb files to
+        required: true
+        type: string
+
+env:
+  # Empty unless this run should attach its .deb files to a release.
+  RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
 
 permissions:
   contents: write
@@ -29,11 +43,12 @@ jobs:
           submodules: recursive
 
       - name: Sync package version to release tag
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         run: |
-          V="${{ github.event.release.tag_name }}"; V="${V#v}"
+          V="${RELEASE_TAG#v}"
           sed -i -E "1 s/^(openhome-pipewire) \([^)]*\)/\1 ($V)/" debian/changelog
           head -n1 debian/changelog
+          grep -qF "openhome-pipewire ($V)" debian/changelog
 
       - name: Build toolchain image
         run: docker build --platform linux/${{ matrix.arch }} --build-arg DEBIAN_CODENAME=${{ matrix.codename }} -t openhome-pipewire-dev -f docker/Dockerfile docker
@@ -73,7 +88,8 @@ jobs:
           path: dist/*.deb
 
       - name: Attach .deb to release
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: dist/*.deb

@@ -177,7 +177,7 @@ inverses of each other.
 update `kRate`/`kChannels`/`kBitDepth`/`kSampleBytes` in `Controller.cpp`.
 
 **Release**: Push commits to `main`. The release workflow opens a version-bump PR; merging it
-creates a GitHub Release (tagged `v{version}` from `meson.build`), which triggers
-`build-deb.yml` to attach `.deb` assets. Merge the release PR using **Squash and merge**
-(not a regular merge commit) — the publish job gates on the commit message starting with
-`release v`, which a regular merge commit won't produce.
+creates a GitHub Release (tagged `v{version}` from `meson.build`), and the release workflow
+then calls `build-deb.yml` (`workflow_call`) to build and attach the `.deb` assets. Merge the
+release PR using **Squash and merge** (not a regular merge commit) — the publish job gates on
+the commit message starting with `release v`, which a regular merge commit won't produce.
