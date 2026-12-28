@@ -36,3 +36,5 @@ test_sink_volume_state = executable('test_sink_volume_state',
   include_directories : test_inc,
 )
 test('sink_volume_state', test_sink_volume_state)
+
+test('no_pipewire', find_program('test_no_pipewire.sh'), args : [daemon])

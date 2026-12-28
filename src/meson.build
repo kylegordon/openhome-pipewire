@@ -10,7 +10,7 @@ daemon_sources = files(
 
 daemon_inc = include_directories('.')
 
-executable('openhome-pipewire',
+daemon = executable('openhome-pipewire',
   daemon_sources,
   songcast_sources,
   include_directories : daemon_inc,

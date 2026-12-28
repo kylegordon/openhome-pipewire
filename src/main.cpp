@@ -35,6 +35,8 @@ int main(int argc, char** argv)
     PipeWireRuntime pipewire;
     if (!pipewire.Start()) {
         LOG_ERR("could not connect to PipeWire; is a session running?");
+        // Before pw_deinit(): the loop still needs libpipewire to shut down.
+        pipewire.Stop();
         pw_deinit();
         return 1;
     }

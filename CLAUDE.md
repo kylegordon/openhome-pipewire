@@ -84,6 +84,9 @@ standalone executable registered with `meson test()`. To add a test:
 1. Create `tests/test_foo.cpp` using the `TEST_MAIN_BEGIN()`/`TEST_MAIN_END()` macros
 2. Register in `tests/meson.build`
 
+`tests/test_no_pipewire.sh` runs the built daemon itself, with no PipeWire to connect to, and
+expects a clean exit 1.
+
 ## Directory layout
 
 ```
