@@ -3,6 +3,8 @@ Description=openhome-pipewire: Songcast output sinks for PipeWire
 Documentation=https://github.com/kylegordon/openhome-pipewire
 After=pipewire.service wireplumber.service
 Wants=pipewire.service
+# PipeWire does not run for root, so a root login session has nothing to connect to.
+ConditionUser=!root
 
 [Service]
 ExecStart=/usr/bin/openhome-pipewire
